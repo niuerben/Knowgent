@@ -326,7 +326,7 @@ export class TeachingApplication implements ApplicationApi {
     };
     try {
       await this.ensureRuntime(session);
-      this.addMessage(session.id, { id: randomUUID(), runId, role: 'user', text: messageText });
+      this.addMessage(session.id, { id: randomUUID(), runId, role: 'user', text: messageText, createdAt: new Date().toISOString() });
       let sendOptions: RuntimeSendOptions | undefined;
       if (input.type === 'session.finish') sendOptions = { mode: 'finish' };
       if (input.type === 'report.review') sendOptions = { mode: 'review', context: await this.learning!.reviewContext(session.id, input.reportId) };
@@ -362,7 +362,7 @@ export class TeachingApplication implements ApplicationApi {
         this.emit(requestId, session.id, { type: 'message.delta', runId, delta: text });
       }
       const trace=sendOptions?undefined:buildTrace();
-      this.addMessage(session.id, { id: randomUUID(), runId, role: 'assistant', text, ...(trace?{trace}:{}) });
+      this.addMessage(session.id, { id: randomUUID(), runId, role: 'assistant', text, createdAt: new Date().toISOString(), ...(trace?{trace}:{}) });
       session.status = 'open';
       session.interrupted = false;
       this.saveSession(session);
@@ -370,7 +370,7 @@ export class TeachingApplication implements ApplicationApi {
       this.emit(requestId, session.id, { type: 'run.completed', runId });
       return { ok: true, requestId, data: { kind: 'message', sessionId: session.id, runId, text } };
     } catch (error) {
-      if(partial && !this.retired.has(session.id))this.addMessage(session.id,{id:randomUUID(),runId,role:'assistant',text:partial,trace:buildTrace(),incomplete:true});
+      if(partial && !this.retired.has(session.id))this.addMessage(session.id,{id:randomUUID(),runId,role:'assistant',text:partial,createdAt:new Date().toISOString(),trace:buildTrace(),incomplete:true});
       session.status = 'open';
       this.saveSession(session);
       const message = error instanceof ApplicationError ? error.message : '本轮运行失败；工具结果可能已持久化，请查询报告和学习状态后重试。';

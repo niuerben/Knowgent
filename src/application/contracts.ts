@@ -98,6 +98,7 @@ export interface ConversationMessage {
   runId: string;
   role: 'user' | 'assistant';
   text: string;
+  createdAt?: string;
   trace?: MessageTrace;
   inheritedFrom?: { sessionId: string; messageId: string };
   incomplete?: boolean;
