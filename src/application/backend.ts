@@ -70,6 +70,10 @@ export class TeachingBackend {
         read:async(path,opts)=>wrapFileOp(path,()=>this.files.readRange(id,path,opts)),
         view:async(path,opts)=>wrapFileOp(path,()=>this.files.view(id,path,opts)),
       },
+      web:{
+        search:async(query,count)=>this.settings.webSearch(query,count),
+        fetch:async url=>this.settings.webFetch(url),
+      },
       suggestFinish:()=>{const s=this.session(id);if(s.view.role!=='teacher')throw new ApplicationError('FORBIDDEN','仅teacher可建议收尾。');return this.card('teaching.finish-suggested',{sessionId:id,courseId:s.view.courseId});},
       readMainContext:()=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可读整体规划。');const c=this.course(s.view.courseId),r=this.store.route(c.id),states=this.store.states(c.id);return {goal:c.goal,depth:c.depth,route:r,planning:this.store.planning(c.id),proposal:this.revisions.get(c.id,'proposal'),notifications:this.store.objects<{courseId:string}>('notification').filter(n=>n.courseId===c.id),nodes:(r?.nodes??[]).map(n=>({title:n.title,progress:states.find(s=>s.nodeId===n.id)?.progress??'未开始',mastery:states.find(s=>s.nodeId===n.id)?.mastery??'未知'}))};},
       plan:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可更新需求。');if(!Check(Type.Partial(LearningRequestSchema),input))throw new ApplicationError('INVALID_INPUT','需求格式无效。');const p=this.planning.get(s.view.courseId);if(planningRevision!==undefined&&p.revision!==planningRevision)throw new ApplicationError('CONFLICT','需求在模型运行期间已更新。');const result=this.planning.clarify(p.courseId,p.revision,input);planningRevision=result.revision;return result;},
@@ -142,7 +146,7 @@ export class TeachingBackend {
       case 'task.retry':{const t=this.scheduler.list().find(t=>t.id===c.taskId);if(!t||!['failed','interrupted','stopped'].includes(t.status))throw new ApplicationError('CONFLICT','仅失败或已停止任务可手动重试。');if(t.command.usesDraftKey)throw new ApplicationError('INVALID_INPUT','请重新输入 API Key 后发起测试。');if(t.command.type!=='settings.test')this.session(t.sessionId);const next=this.scheduler.enqueue(t.sessionId,t.courseId,{...t.command,requestId:c.requestId},this.settings.get().model);return next;}
       case 'file.authorize':return this.files.authorize(c.sessionId,c.path,c.confirmExternal??false);
       case 'file.revoke':this.files.revoke(c.sessionId,c.path);return {revoked:true};
-      case 'settings.update':{const value=await this.settings.update(c.expectedRevision,c.patch,c.apiKey,c.apiKeyProvider);this.scheduler.setLimit(value.concurrency);this.runtime.defaultSelection(value.model);return this.settings.view();}
+      case 'settings.update':{const value=await this.settings.update(c.expectedRevision,c.patch,c.apiKey,c.apiKeyProvider,c.searchApiKey,c.searchApiKeyProvider);this.scheduler.setLimit(value.concurrency);this.runtime.defaultSelection(value.model);return this.settings.view();}
       case 'settings.test':{
         const id='$connection-test',tests=this.scheduler.list().filter(t=>t.sessionId===id);
         const existing=tests.find(t=>t.command.requestId===c.requestId||t.status==='running'||t.status==='queued');

@@ -39,6 +39,10 @@ export interface DocumentTools {
   read(path: string, opts?: Record<string, unknown>): Promise<Record<string, unknown>>;
   view(path: string, opts?: { page?: number; slide?: number }): Promise<{ text: string; image?: { data: string; mimeType: string } }>;
 }
+export interface WebTools {
+  search(query: string, count?: number): Promise<unknown>;
+  fetch(url: string): Promise<unknown>;
+}
 export interface RuntimeBindings {
   readLearningProcess?(nodeId:string):unknown;
   suggestFinish?():unknown;
@@ -47,11 +51,12 @@ export interface RuntimeBindings {
   readFile?(path: string): Promise<{text:string;path:string}>;
   listFiles?(subpath?: string): Promise<unknown>;
   documents?: DocumentTools;
+  web?: WebTools;
   submitReport(payload: unknown): Promise<TeachingReport>;
   reviewReport(reportId: string, decision: 'approve' | 'reject', reason: string): Promise<TeachingReport>;
   readMainContext?(): { goal: string; depth: string; nodes: Array<{ title: string; progress: NodeStateView['progress']; mastery: NodeStateView['mastery'] }> };
 }
-export interface RuntimeOpenOptions { reference?: RuntimeReference; bindings?: RuntimeBindings; allowEmpty?: boolean; cloneFrom?: string; readFile?: RuntimeBindings['readFile']; listFiles?: RuntimeBindings['listFiles']; documents?: DocumentTools }
+export interface RuntimeOpenOptions { reference?: RuntimeReference; bindings?: RuntimeBindings; allowEmpty?: boolean; cloneFrom?: string; readFile?: RuntimeBindings['readFile']; listFiles?: RuntimeBindings['listFiles']; documents?: DocumentTools; web?: WebTools }
 export type RuntimeSendOptions = { mode: 'finish' } | { mode: 'review'; context: ReportReviewContext };
 export interface OriginalMessage { role: 'user' | 'assistant' | 'other'; text: string }
 export interface LearningCoordinator {

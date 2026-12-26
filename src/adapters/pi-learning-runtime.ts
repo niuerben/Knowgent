@@ -183,6 +183,7 @@ ${REVIEW_RULES}
     const readFile=spec.role==='side'?options.readFile:bindings?.readFile;
     const listFiles=spec.role==='side'?options.listFiles:bindings?.listFiles;
     const docs=spec.role==='side'?options.documents:bindings?.documents;
+    const web=spec.role==='side'?options.web:bindings?.web;
     if(spec.role==='teacher')tools.push({name:'read_learning_process',label:'读取前序学习过程',description:'当前作答涉及前序知识错误时，查询创建时选定的唯一有效报告。仅用于改进讲解，历史错误不影响本次评价。使用 previousLearning 的 nodeId；没有报告的节点不可查询。',parameters:Type.Object({nodeId:Type.String({minLength:1})},{additionalProperties:false}),execute:async(_id,params)=>{if(!bindings?.readLearningProcess)throw new Error('No selected report access');return {content:[{type:'text',text:JSON.stringify(bindings.readLearningProcess((params as {nodeId:string}).nodeId))}],details:{}};}});
     if(spec.role==='teacher'&&bindings?.suggestFinish)tools.push({name:'suggest_finish',label:'建议结束教学',description:'仅当本节全部完成标准均经学生真实作答验证且学生无未解疑问时调用；展示待用户确认的收尾建议，不提交报告、不更改学习状态。',parameters:Type.Object({
       criteriaCheck:Type.Array(Type.Object({index:Type.Integer({minimum:0}),studentAnswered:Type.Boolean(),briefEvidence:Type.String({minLength:1,maxLength:300})},{additionalProperties:false}),{minItems:1,maxItems:30}),
@@ -203,13 +204,19 @@ ${REVIEW_RULES}
         {name:'document_view',label:'查看图像或指定页',description:'查看图片文件的视觉内容（返回多模态图像），或查看 PDF/PPT 的指定单页内容。',parameters:Type.Object({path:Type.String({minLength:1,maxLength:4000}),page:Type.Optional(Type.Integer({minimum:1})),slide:Type.Optional(Type.Integer({minimum:1}))},{additionalProperties:false}),execute:async(_id,input)=>{const {path,page,slide}=input as {path:string;page?:number;slide?:number};const res=await docs.view(path,{page,slide});const content:Array<{type:'text';text:string}|{type:'image';data:string;mimeType:string}>=[{type:'text',text:res.text}];if(res.image)content.push({type:'image',data:res.image.data,mimeType:res.image.mimeType});return {content,details:{}}; }},
       );
     }
+    if(web){
+      tools.push(
+        {name:'web_search',label:'联网搜索',description:'仅在需要核验最新文档、库版本、时效性事实或补充权威定义时调用联网搜索；回答时应自然标注参考来源，避免无必要滥搜拖慢教学节奏。',parameters:Type.Object({query:Type.String({minLength:1,maxLength:500}),count:Type.Optional(Type.Integer({minimum:1,maximum:10}))},{additionalProperties:false}),execute:async(_id,input)=>{const p=input as {query:string;count?:number};return {content:[{type:'text',text:JSON.stringify(await web.search(p.query,p.count))}],details:{}}; }},
+        {name:'web_fetch',label:'抓取网页正文',description:'当 web_search 返回的摘要不够详细时，抓取指定公开网页的清洗后正文进行精读。',parameters:Type.Object({url:Type.String({minLength:1,maxLength:2000})},{additionalProperties:false}),execute:async(_id,input)=>({content:[{type:'text',text:JSON.stringify(await web.fetch((input as {url:string}).url))}],details:{}})},
+      );
+    }
     if(readFile)tools.push({name:'read_authorized_file',label:'读取本地资料文件',description:'读取当前课程工作区、用户附加文件或当前权限模式允许的本地文件。大文档或 Office 文档优先使用 document_info/search/read/view。',parameters:Type.Object({path:Type.String({minLength:1,maxLength:4000})},{additionalProperties:false}),execute:async(_id,input)=>({content:[{type:'text',text:JSON.stringify(await readFile((input as {path:string}).path))}],details:{}})});
     const { session } = await createAgentSession({
       cwd: this.root, agentDir: this.root, modelRuntime: runtime, model: configured?.model ?? faux!.getModel(), thinkingLevel: 'off', sessionManager: manager,
       settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off' }),
       resourceLoader, noTools: 'builtin', tools: tools.map((tool) => tool.name), customTools: tools,
     });
-    const ordinary=[...ordinaryTools(spec.role),...(spec.role==='teacher'&&bindings?.suggestFinish?['suggest_finish']:[]),...(spec.role==='main'&&bindings?.plan?['plan_learning','propose_route']:[]),...(listFiles?['list_workspace_files']:[]),...(docs?['document_info','document_search','document_read','document_view']:[]),...(readFile?['read_authorized_file']:[])];
+    const ordinary=[...ordinaryTools(spec.role),...(spec.role==='teacher'&&bindings?.suggestFinish?['suggest_finish']:[]),...(spec.role==='main'&&bindings?.plan?['plan_learning','propose_route']:[]),...(listFiles?['list_workspace_files']:[]),...(docs?['document_info','document_search','document_read','document_view']:[]),...(web?['web_search','web_fetch']:[]),...(readFile?['read_authorized_file']:[])];
     session.setActiveToolsByName(ordinary);
     this.activeTools.set(id,ordinary);
     this.sessions.set(id, { session, faux, spec: structuredClone(spec), bindings });

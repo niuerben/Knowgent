@@ -944,6 +944,30 @@ async function showSettings(){
   const baseUrlInput=el('input',{type:'url',value:initBaseUrl,placeholder:'https://api.openai.com/v1','aria-label':'API Base URL'});
   const modelInput=el('input',{type:'text',value:initModel,placeholder:presets[matchedPreset].placeholder,'aria-label':'模型名称'});
   const secret=el('input',{type:'password',autocomplete:'off','aria-label':'API Key'});
+  const searchProviders=[
+    ['none','关闭联网搜索'],
+    ['exa','Exa（推荐 · 技术与论文搜索极准）'],
+    ['tavily','Tavily（综合稳定 · 含免费额度）'],
+    ['bocha','博查 Bocha（中文资料与国内站点推荐）'],
+    ['searxng','SearXNG（自托管 · 无需 API Key）'],
+  ];
+  const initSearchProvider=settings.search?.provider??'none';
+  const searchProviderSelect=el('select',{'aria-label':'搜索引擎'},searchProviders.map(([value,label])=>el('option',{value,selected:value===initSearchProvider},label)));
+  const searchBaseUrlInput=el('input',{type:'url',value:settings.search?.baseUrl??'',placeholder:'https://searx.example.com','aria-label':'SearXNG 服务地址'});
+  const searchSecret=el('input',{type:'password',autocomplete:'off','aria-label':'搜索 API Key'});
+  const searchBaseUrlField=field('SearXNG 服务地址',searchBaseUrlInput);
+  const searchSecretField=field('搜索 API Key',searchSecret);
+  const syncSearchFields=()=>{
+    const sp=searchProviderSelect.value;
+    searchBaseUrlField.hidden=sp!=='searxng';
+    searchSecretField.hidden=!['exa','tavily','bocha'].includes(sp);
+    if(['exa','tavily','bocha'].includes(sp)){
+      const hasKey=Boolean(settings.searchKeyConfiguredByProvider?.[sp]);
+      searchSecret.placeholder=hasKey?'已配置，留空保持不变；输入新值则更新':`输入 ${sp.toUpperCase()} API Key（仅存本机 auth.json）`;
+    }
+  };
+  searchProviderSelect.onchange=syncSearchFields;
+  syncSearchFields();
   const status=el('p',{class:'muted small'}),grants=el('div',{class:'grant-list'});
   const resultLine=el('p',{class:'settings-test-result small',role:'status','aria-label':'最新连接测试结果'});
   let saving=false,pending=false,cancelConfirmation,testError='';
@@ -974,13 +998,16 @@ async function showSettings(){
     const apiKey=secret.value.trim(),baseUrl=baseUrlInput.value.trim(),modelName=modelInput.value.trim(),api=protocol.value;
     const hasModelFields=Boolean(baseUrl||modelName);
     if(hasModelFields&&(!baseUrl||!modelName))throw new Error('请同时填写 API Base URL 和模型名称。');
+    const sp=searchProviderSelect.value,sUrl=searchBaseUrlInput.value.trim(),sKey=searchSecret.value.trim();
+    if(sp==='searxng'&&!sUrl)throw new Error('选择 SearXNG 时请填写服务地址。');
     const providerId=currentProvider();
-    const patch={themeStyle:themeStyle.value,theme:theme.value,concurrency:Number(concurrency.value),...(hasModelFields?{model:{provider:providerId,model:modelName,api,baseUrl}}:{})};
-    saving=true;themeStyle.disabled=theme.disabled=preset.disabled=protocol.disabled=baseUrlInput.disabled=modelInput.disabled=secret.disabled=true;refreshControls();
+    const searchPatch={provider:sp,...(sp==='searxng'&&sUrl?{baseUrl:sUrl}:{})};
+    const patch={themeStyle:themeStyle.value,theme:theme.value,concurrency:Number(concurrency.value),search:searchPatch,...(hasModelFields?{model:{provider:providerId,model:modelName,api,baseUrl}}:{})};
+    saving=true;themeStyle.disabled=theme.disabled=preset.disabled=protocol.disabled=baseUrlInput.disabled=modelInput.disabled=secret.disabled=searchProviderSelect.disabled=searchBaseUrlInput.disabled=searchSecret.disabled=true;refreshControls();
     try{
-      settings=await command({type:'settings.update',expectedRevision:settings.revision,patch,...(apiKey?{apiKey,apiKeyProvider:providerId}:{})});
-      secret.value='';applyTheme(settings.theme,settings.themeStyle);showKeyState();showSaved();notice('设置已保存。');
-    }finally{saving=false;themeStyle.disabled=theme.disabled=preset.disabled=protocol.disabled=baseUrlInput.disabled=modelInput.disabled=secret.disabled=false;refreshControls();}
+      settings=await command({type:'settings.update',expectedRevision:settings.revision,patch,...(apiKey?{apiKey,apiKeyProvider:providerId}:{}),...(sKey&&['exa','tavily','bocha'].includes(sp)?{searchApiKey:sKey,searchApiKeyProvider:sp}:{})});
+      secret.value='';searchSecret.value='';applyTheme(settings.theme,settings.themeStyle);showKeyState();showSaved();syncSearchFields();notice('设置已保存。');
+    }finally{saving=false;themeStyle.disabled=theme.disabled=preset.disabled=protocol.disabled=baseUrlInput.disabled=modelInput.disabled=secret.disabled=searchProviderSelect.disabled=searchBaseUrlInput.disabled=searchSecret.disabled=false;refreshControls();}
   }),'primary');
   const test=btn('测试模型连接',act(async()=>{
     const selection={provider:currentProvider(),model:modelInput.value.trim(),api:protocol.value,baseUrl:baseUrlInput.value.trim()};
@@ -1005,9 +1032,13 @@ async function showSettings(){
     field('API Key',secret),
     status,
     el('div',{class:'settings-tests'},test,resultLine),
+    el('h3',{},'联网搜索'),
+    field('搜索引擎',searchProviderSelect),
+    searchBaseUrlField,
+    searchSecretField,
     el('h3',{},'已授权文件'),
     grants
-  ),[btn('关闭',()=>dlg.close()),saveButton],()=>{secret.value='';cancelConfirmation?.();if(settingsTaskView===update)settingsTaskView=undefined;});
+  ),[btn('关闭',()=>dlg.close()),saveButton],()=>{secret.value='';searchSecret.value='';cancelConfirmation?.();if(settingsTaskView===update)settingsTaskView=undefined;});
   function confirmActionAfterSettings(text){const answer=el('div',{class:'inline-confirm'},el('p',{},text));return new Promise(resolve=>{const done=ok=>{answer.remove();cancelConfirmation=undefined;resolve(ok);};cancelConfirmation=()=>done(false);answer.append(btn('取消',()=>done(false)),btn('明确发起测试',()=>done(true),'primary'));resultLine.after(answer);});}
   preset.onchange=()=>{
     cancelConfirmation?.();

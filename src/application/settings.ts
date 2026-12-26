@@ -4,10 +4,12 @@ import { randomUUID } from 'node:crypto';
 import type { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
 import type { ModelSelection } from './planning-ports.ts';
 import { configuredModel, createModelRuntime, MODEL_PROTOCOLS, normalizeBaseUrl } from '../adapters/pi-model.ts';
+import { runWebSearch, runWebFetch, type SearchProvider, type SearchSettings } from '../adapters/web-search.ts';
 import { ApplicationError } from './errors.ts';
 export type PermissionMode='strict'|'auto'|'turbo';
-export interface Settings {themeStyle:'vercel'|'caffeine';theme:'system'|'light'|'dark';concurrency:number;permissionMode?:PermissionMode;model?:ModelSelection;revision:number}
+export interface Settings {themeStyle:'vercel'|'caffeine';theme:'system'|'light'|'dark';concurrency:number;permissionMode?:PermissionMode;model?:ModelSelection;search?:SearchSettings;revision:number}
 export type SettingsProvider='custom'|'deepseek'|'groq'|'glm'|'modelscope';
+const SEARCH_PROVIDERS:readonly SearchProvider[]=['none','exa','tavily','bocha','searxng'];
 function supportedProvider(provider:string):asserts provider is SettingsProvider {
   if(!['custom','deepseek','groq','glm','modelscope'].includes(provider))throw new ApplicationError('NOT_SUPPORTED','不支持的模型供应商配置。');
 }
@@ -45,22 +47,42 @@ export class LocalSettings {
   private updating=false;
   private readonly store:SqliteLearningStore;private readonly root:string;
   constructor(store:SqliteLearningStore,root:string){this.store=store;this.root=root;}
-  get():Settings{return {themeStyle:'vercel',permissionMode:'auto',...(this.store.object<Settings>('settings','global') ?? {theme:'system',concurrency:2,revision:0})};}
+  get():Settings{return {themeStyle:'vercel',permissionMode:'auto',search:{provider:'none'},...(this.store.object<Settings>('settings','global') ?? {theme:'system',concurrency:2,revision:0})};}
   private async auth():Promise<Record<string,unknown>>{try{return JSON.parse(await readFile(join(this.root,'auth.json'),'utf8'));}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return {};throw new Error('认证文件无法读取。');}}
+  private readAuthKey(auth:Record<string,unknown>,key:string):string|undefined{
+    const entry=auth[key] as {key?:unknown}|undefined;
+    return typeof entry?.key==='string'&&entry.key.trim()?entry.key.trim():undefined;
+  }
   async view(){
     const auth=await this.auth(),settings=this.get();
     const keyConfiguredByProvider={custom:Boolean(auth.custom),deepseek:Boolean(auth.deepseek),groq:Boolean(auth.groq),glm:Boolean(auth.glm)||Boolean(process.env.ZHIPU_API_KEY),modelscope:Boolean(auth.modelscope)||Boolean(process.env.MODELSCOPE_API_KEY)};
+    const searchKeyConfiguredByProvider={
+      exa:Boolean(this.readAuthKey(auth,'search:exa'))||Boolean(process.env.EXA_API_KEY),
+      tavily:Boolean(this.readAuthKey(auth,'search:tavily'))||Boolean(process.env.TAVILY_API_KEY),
+      bocha:Boolean(this.readAuthKey(auth,'search:bocha'))||Boolean(process.env.BOCHA_API_KEY),
+    };
     const activeProvider=settings.model?.provider as SettingsProvider|undefined;
     const keyConfigured=activeProvider?Boolean(keyConfiguredByProvider[activeProvider]):(keyConfiguredByProvider.custom||keyConfiguredByProvider.deepseek);
-    return {...settings,keyConfigured,keyConfiguredByProvider};
+    return {...settings,keyConfigured,keyConfiguredByProvider,searchKeyConfiguredByProvider};
   }
+  async webSearch(query:string,count?:number){
+    const search=this.get().search;
+    const provider=search?.provider??'none';
+    if(provider==='none')throw new ApplicationError('MODEL_NOT_CONFIGURED','尚未启用联网搜索，请在设置页选择搜索引擎（Exa / Tavily / 博查 / SearXNG）。');
+    const auth=await this.auth();
+    const envKey=provider==='exa'?process.env.EXA_API_KEY:provider==='tavily'?process.env.TAVILY_API_KEY:provider==='bocha'?process.env.BOCHA_API_KEY:undefined;
+    const apiKey=provider==='searxng'?undefined:(this.readAuthKey(auth,`search:${provider}`)??envKey);
+    const baseUrl=search?.baseUrl||(provider==='searxng'?process.env.SEARXNG_URL:undefined);
+    return runWebSearch(provider,query,{apiKey,baseUrl,count});
+  }
+  async webFetch(url:string){return runWebFetch(url);}
   private catalog(){return createModelRuntime(this.root);}
   async models(provider:SettingsProvider='deepseek'){
     supportedProvider(provider);
     if(provider==='custom')return [];
     return (await this.catalog()).getModels(provider).map(model=>({id:model.id,name:model.name}));
   }
-  async update(revision:number,patch:Partial<Settings>,apiKey?:string,apiKeyProvider?:SettingsProvider):Promise<Settings>{
+  async update(revision:number,patch:Partial<Settings>,apiKey?:string,apiKeyProvider?:SettingsProvider,searchApiKey?:string,searchApiKeyProvider?:Exclude<SearchProvider,'none'|'searxng'>):Promise<Settings>{
     if(this.updating)throw new ApplicationError('BUSY','设置正在保存。');this.updating=true;
     try {
     const before=this.get();if(before.revision!==revision)throw new ApplicationError('CONFLICT','设置已更新。');
@@ -68,6 +90,12 @@ export class LocalSettings {
     if(patch.theme!==undefined&&!['system','light','dark'].includes(patch.theme))throw new ApplicationError('INVALID_INPUT','主题无效。');
     if(patch.themeStyle!==undefined&&!['vercel','caffeine'].includes(patch.themeStyle))throw new ApplicationError('INVALID_INPUT','主题风格无效。');
     if(patch.permissionMode!==undefined&&!['strict','auto','turbo'].includes(patch.permissionMode))throw new ApplicationError('INVALID_INPUT','权限模式无效。');
+    let normalizedSearch=patch.search;
+    if(patch.search){
+      if(!SEARCH_PROVIDERS.includes(patch.search.provider))throw new ApplicationError('INVALID_INPUT','不支持的搜索引擎。');
+      const trimmedUrl=patch.search.baseUrl?.trim();
+      normalizedSearch={provider:patch.search.provider,...(trimmedUrl?{baseUrl:normalizeBaseUrl(trimmedUrl)}:{})};
+    }
     let normalizedModel=patch.model;
     if(patch.model){
       supportedProvider(patch.model.provider);
@@ -82,14 +110,24 @@ export class LocalSettings {
     }
     if(apiKeyProvider&&(!apiKey||(patch.model&&apiKeyProvider!==patch.model.provider)))throw new ApplicationError('INVALID_INPUT','密钥必须对应所选供应商。');
     if(this.get().revision!==revision)throw new ApplicationError('CONFLICT','设置已更新。');
-    if(apiKey!==undefined){
-      if(!apiKey.trim()||apiKey.length>4096)throw new ApplicationError('INVALID_INPUT','密钥格式无效。');
-      const provider=apiKeyProvider??patch.model?.provider??'custom';supportedProvider(provider);
-      const auth=await this.auth();auth[provider]={type:'api_key',key:apiKey.trim()};await mkdir(this.root,{recursive:true});
+    if(apiKey!==undefined||searchApiKey!==undefined){
+      const auth=await this.auth();
+      if(apiKey!==undefined){
+        if(!apiKey.trim()||apiKey.length>4096)throw new ApplicationError('INVALID_INPUT','密钥格式无效。');
+        const provider=apiKeyProvider??patch.model?.provider??'custom';supportedProvider(provider);
+        auth[provider]={type:'api_key',key:apiKey.trim()};
+      }
+      if(searchApiKey!==undefined){
+        if(!searchApiKey.trim()||searchApiKey.length>4096)throw new ApplicationError('INVALID_INPUT','搜索 API Key 格式无效。');
+        const sp=searchApiKeyProvider??(normalizedSearch?.provider&&['exa','tavily','bocha'].includes(normalizedSearch.provider)?normalizedSearch.provider as 'exa'|'tavily'|'bocha':undefined);
+        if(!sp)throw new ApplicationError('INVALID_INPUT','请指定搜索密钥对应的搜索引擎。');
+        auth[`search:${sp}`]={type:'api_key',key:searchApiKey.trim()};
+      }
+      await mkdir(this.root,{recursive:true});
       const stage=join(this.root,`.auth-${randomUUID()}.tmp`);await writeFile(stage,JSON.stringify(auth),{mode:0o600,flag:'wx'});
       try{await rename(stage,join(this.root,'auth.json'));}finally{await unlink(stage).catch(()=>{});}
     }
-    const value:Settings={...before,...patch,...(normalizedModel?{model:normalizedModel}:{}),revision:revision+1};this.store.put('settings','global','',value);return value;
+    const value:Settings={...before,...patch,...(normalizedModel?{model:normalizedModel}:{}),...(normalizedSearch?{search:normalizedSearch}:{}),revision:revision+1};this.store.put('settings','global','',value);return value;
     } finally {this.updating=false;}
   }
   async test(selected:ModelSelection|undefined,apiKey?:string){
