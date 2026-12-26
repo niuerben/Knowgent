@@ -810,10 +810,80 @@ async function loadTree(courseId,path,container,version){
     }));if(!entries.length)container.append(el('p',{class:'muted small'},'此目录为空。'));
   }catch(error){if(version===navVersion)container.replaceChildren(el('p',{class:'small error-text'},error.message));}
 }
+function sanitizeDocxHtml(raw){
+  const allowed=new Set(['P','H1','H2','H3','H4','H5','H6','UL','OL','LI','TABLE','THEAD','TBODY','TR','TH','TD','STRONG','B','EM','I','U','S','BR','BLOCKQUOTE','CODE','PRE','SUP','SUB','HR','SPAN','DIV']);
+  const doc=new DOMParser().parseFromString(raw||'','text/html');
+  const clean=node=>{
+    if(node.nodeType===Node.TEXT_NODE)return document.createTextNode(node.textContent??'');
+    if(node.nodeType!==Node.ELEMENT_NODE)return document.createTextNode('');
+    if(!allowed.has(node.tagName)){
+      const frag=document.createDocumentFragment();
+      for(const c of node.childNodes)frag.append(clean(c));
+      return frag;
+    }
+    const copy=document.createElement(node.tagName.toLowerCase());
+    if(node.tagName==='TD'||node.tagName==='TH'){
+      const cs=node.getAttribute('colspan'),rs=node.getAttribute('rowspan');
+      if(cs&&/^\d+$/.test(cs))copy.setAttribute('colspan',cs);
+      if(rs&&/^\d+$/.test(rs))copy.setAttribute('rowspan',rs);
+    }
+    for(const c of node.childNodes)copy.append(clean(c));
+    return copy;
+  };
+  const wrap=el('article',{class:'docx-preview markdown'});
+  for(const c of doc.body.childNodes)wrap.append(clean(c));
+  return wrap;
+}
+function renderSheetPreview(sheets){
+  if(!sheets?.length)return el('p',{class:'muted'},'工作簿为空。');
+  let active=0;
+  const tabBar=el('div',{class:'sheet-tabs',role:'tablist'});
+  const body=el('div',{class:'sheet-table-wrap'});
+  const draw=()=>{
+    tabBar.replaceChildren(...sheets.map((s,i)=>el('button',{type:'button',role:'tab','aria-selected':String(i===active),class:`sheet-tab${i===active?' active':''}`,onclick:()=>{active=i;draw();}},`${s.name} (${s.totalRows})`)));
+    const cur=sheets[active];
+    if(!cur.rows.length){body.replaceChildren(el('p',{class:'muted'},'此工作表为空。'));return;}
+    const colCount=cur.rows.reduce((m,r)=>Math.max(m,r.length),0);
+    const thead=el('thead',{},el('tr',{},el('th',{class:'sheet-rownum'},'#'),...Array.from({length:colCount},(_,c)=>el('th',{},cur.rows[0][c]||`列 ${c+1}`))));
+    const tbody=el('tbody',{},...cur.rows.slice(1).map((r,idx)=>el('tr',{},el('td',{class:'sheet-rownum'},String(idx+2)),...Array.from({length:colCount},(_,c)=>el('td',{},r[c]??'')))));
+    body.replaceChildren(el('table',{class:'sheet-table'},thead,tbody),cur.totalRows>cur.rows.length?el('p',{class:'muted small sheet-trunc'},`已展示前 ${cur.rows.length} 行（共 ${cur.totalRows} 行）。Agent 可按需读取任意行范围。`):null);
+  };
+  draw();
+  return el('div',{class:'sheet-preview'},tabBar,body);
+}
+function renderSlidesPreview(slides){
+  if(!slides?.length)return el('p',{class:'muted'},'演示文稿为空。');
+  return el('div',{class:'slides-preview'},...slides.map(s=>el('article',{class:'slide-card'},
+    el('header',{class:'slide-head'},badge(`Slide ${s.index}`,'accent'),el('h3',{},s.title||`第 ${s.index} 页`)),
+    s.body?el('div',{class:'slide-body'},...s.body.split('\n').filter(Boolean).map(line=>el('p',{},line))):el('p',{class:'muted small'},'（本页无正文文本）'),
+    s.notes?el('details',{class:'slide-notes'},el('summary',{},'演讲者备注'),el('p',{},s.notes)):null
+  )));
+}
+function renderCodePreview(text){
+  const lines=text.split(/\r?\n/);
+  const list=el('ol',{class:'code-lines'},...lines.map(l=>el('li',{},el('span',{},l||' '))));
+  return el('div',{class:'code-preview'},list);
+}
 function renderPreview(container,tab){
   const abort=new AbortController();let blob;
-  const content=el('div',{class:'file-preview'},el('p',{class:'muted'},'正在读取预览…'));container.append(el('header',{class:'content-head'},el('div',{},el('p',{class:'eyebrow'},'只读资料'),el('h2',{},tabTitle(tab))),badge('预览不授权')),content);
-  void (async()=>{try{const result=await query({type:'file.preview',courseId:tab.courseId,path:tab.path});if(abort.signal.aborted)return;const data=bytes(result.base64);if(result.mime.startsWith('image/')){blob=URL.createObjectURL(new Blob([data],{type:result.mime}));content.replaceChildren(el('img',{src:blob,alt:tabTitle(tab)}));}else if(result.mime==='application/pdf')await pdfPreview(data,content,abort.signal);else{const text=new TextDecoder('utf-8',{fatal:true}).decode(data);content.replaceChildren(/\.md$/i.test(tab.path)?markdown(text):el('pre',{},text));}}catch(error){if(!abort.signal.aborted)content.replaceChildren(el('p',{class:'error-text'},`无法预览：${error.message}`));}})();
+  const kindBadge=badge('资料预览');
+  const content=el('div',{class:'file-preview'},el('p',{class:'muted'},'正在读取预览…'));
+  container.append(el('header',{class:'content-head'},el('div',{},el('p',{class:'eyebrow'},'只读资料'),el('h2',{},tabTitle(tab))),kindBadge),content);
+  void (async()=>{
+    try{
+      const result=await query({type:'file.preview',courseId:tab.courseId,path:tab.path});
+      if(abort.signal.aborted)return;
+      const kindMap={pdf:'PDF',docx:'Word',sheet:'Excel / 表格',slides:'PPT 演示',image:'图片',text:/\.md$/i.test(tab.path)?'Markdown':'代码 / 文本'};
+      kindBadge.textContent=kindMap[result.kind]??'只读资料';
+      if(result.kind==='docx'){content.replaceChildren(sanitizeDocxHtml(result.html));return;}
+      if(result.kind==='sheet'){content.replaceChildren(renderSheetPreview(result.sheets));return;}
+      if(result.kind==='slides'){content.replaceChildren(renderSlidesPreview(result.slides));return;}
+      const data=bytes(result.base64);
+      if(result.mime.startsWith('image/')){blob=URL.createObjectURL(new Blob([data],{type:result.mime}));content.replaceChildren(el('img',{src:blob,alt:tabTitle(tab)}));}
+      else if(result.mime==='application/pdf')await pdfPreview(data,content,abort.signal);
+      else{const text=new TextDecoder('utf-8',{fatal:true}).decode(data);content.replaceChildren(/\.(md|markdown)$/i.test(tab.path)?markdown(text):renderCodePreview(text));}
+    }catch(error){if(!abort.signal.aborted)content.replaceChildren(el('p',{class:'error-text'},`无法预览：${error.message}`));}
+  })();
   return()=>{abort.abort();if(blob)URL.revokeObjectURL(blob);};
 }
 const darkMedia=matchMedia('(prefers-color-scheme: dark)');

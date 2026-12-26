@@ -22,6 +22,7 @@ import type { ModelSelection } from './planning-ports.ts';
 import type { RuntimeBindings } from './learning-ports.ts';
 import { LearningRequestSchema } from '../domain/planning.ts';
 import { inside, resolvedFile, tree } from '../adapters/local-files.ts';
+import { previewDocument } from '../adapters/document-engine.ts';
 import { deleteHistory } from './deletion.ts';
 
 export interface BackendEvent {sequence:number;instanceId:string;type:string;[key:string]:unknown}
@@ -60,8 +61,15 @@ export class TeachingBackend {
     let planningRevision=atOpen?this.store.planning(atOpen.view.courseId)?.revision:undefined;
     const openedVersion=atOpen?this.store.route(atOpen.view.courseId)?.version??0:0;
     const editorRevisions={draft:atOpen?this.revisions.get(atOpen.view.courseId,'draft')?.revision??0:0,proposal:atOpen?this.revisions.get(atOpen.view.courseId,'proposal')?.revision??0:0};
-    return {readFile:async path=>{try{return await this.files.read(id,path);}catch(e){if(e instanceof ApplicationError&&e.code==='FORBIDDEN'){const s=this.session(id);this.card('file.authorization',{sessionId:id,courseId:s.view.courseId,path});}throw e;}},
+    const wrapFileOp=<T>(path:string,fn:()=>Promise<T>)=>fn().catch(e=>{if(e instanceof ApplicationError&&e.code==='FORBIDDEN'){const s=this.session(id);this.card('file.authorization',{sessionId:id,courseId:s.view.courseId,path});}throw e;});
+    return {readFile:async path=>wrapFileOp(path,()=>this.files.read(id,path)),
       listFiles:async subpath=>this.files.list(id,subpath),
+      documents:{
+        info:async path=>wrapFileOp(path,()=>this.files.info(id,path)),
+        search:async(path,query,maxHits)=>wrapFileOp(path,()=>this.files.search(id,path,query,maxHits)),
+        read:async(path,opts)=>wrapFileOp(path,()=>this.files.readRange(id,path,opts)),
+        view:async(path,opts)=>wrapFileOp(path,()=>this.files.view(id,path,opts)),
+      },
       suggestFinish:()=>{const s=this.session(id);if(s.view.role!=='teacher')throw new ApplicationError('FORBIDDEN','仅teacher可建议收尾。');return this.card('teaching.finish-suggested',{sessionId:id,courseId:s.view.courseId});},
       readMainContext:()=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可读整体规划。');const c=this.course(s.view.courseId),r=this.store.route(c.id),states=this.store.states(c.id);return {goal:c.goal,depth:c.depth,route:r,planning:this.store.planning(c.id),proposal:this.revisions.get(c.id,'proposal'),notifications:this.store.objects<{courseId:string}>('notification').filter(n=>n.courseId===c.id),nodes:(r?.nodes??[]).map(n=>({title:n.title,progress:states.find(s=>s.nodeId===n.id)?.progress??'未开始',mastery:states.find(s=>s.nodeId===n.id)?.mastery??'未知'}))};},
       plan:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可更新需求。');if(!Check(Type.Partial(LearningRequestSchema),input))throw new ApplicationError('INVALID_INPUT','需求格式无效。');const p=this.planning.get(s.view.courseId);if(planningRevision!==undefined&&p.revision!==planningRevision)throw new ApplicationError('CONFLICT','需求在模型运行期间已更新。');const result=this.planning.clarify(p.courseId,p.revision,input);planningRevision=result.revision;return result;},
@@ -204,7 +212,7 @@ export class TeachingBackend {
         case 'card.list':data=this.store.objects<{sessionId:string}>('card').filter(card=>card.sessionId===c.sessionId);break;
         case 'file.read':data=await this.files.read(c.sessionId,c.path);break;
         case 'file.tree':{const root=this.course(c.courseId).workspace!;const target=await resolvedFile(c.path??'.',root);await this.files.assertPublic(target);data=await tree(root,target);break;}
-        case 'file.preview':{const course=this.course(c.courseId),attachDir=this.files.attachmentsDir(course.id);const root=course.workspace?await realpath(course.workspace):undefined;const actual=await resolvedFile(c.path,root??attachDir??process.cwd());const inWorkspace=root?inside(root,actual):false;const inAttach=attachDir?inside(resolve(attachDir),actual):false;if(!inWorkspace&&!inAttach)throw new ApplicationError('FORBIDDEN','预览仅限工作区或本课程附件。');await this.files.assertPublic(actual);const s=await stat(actual);if(!s.isFile()||s.size>20*1024*1024)throw new ApplicationError('NOT_SUPPORTED','文件过大或不是普通文件。');const mime:Record<string,string>={'.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif'};const ext=extname(actual).toLowerCase();if(!mime[ext]&&!['.txt','.md','.json','.ts','.js','.py','.csv','.html','.css','.yaml','.yml','.xml','.toml','.ini','.sql','.mjs','.c','.cpp','.h','.java','.rs','.sh','.ps1','.log'].includes(ext))throw new ApplicationError('NOT_SUPPORTED','此类型暂不支持预览。');data={path:actual,mime:mime[ext]??'text/plain',base64:(await readFile(actual)).toString('base64')};break;}
+        case 'file.preview':{const course=this.course(c.courseId),attachDir=this.files.attachmentsDir(course.id);const root=course.workspace?await realpath(course.workspace):undefined;const actual=await resolvedFile(c.path,root??attachDir??process.cwd());const inWorkspace=root?inside(root,actual):false;const inAttach=attachDir?inside(resolve(attachDir),actual):false;if(!inWorkspace&&!inAttach)throw new ApplicationError('FORBIDDEN','预览仅限工作区或本课程附件。');await this.files.assertPublic(actual);data=await previewDocument(actual);break;}
         default:return this.core.query(c);
       }return {ok:true,data};
     }catch(e){return {ok:false,error:{code:e instanceof ApplicationError?e.code:'RUNTIME_ERROR',message:e instanceof ApplicationError?e.message:'查询失败。'}};}

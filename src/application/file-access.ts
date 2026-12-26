@@ -3,6 +3,7 @@ import { basename, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
 import { inside, resolvedFile, extract, tree } from '../adapters/local-files.ts';
+import { documentInfo, documentSearch, documentRead, documentView, type DocumentReadOptions } from '../adapters/document-engine.ts';
 import type { PermissionMode } from './settings.ts';
 import { ApplicationError } from './errors.ts';
 
@@ -76,17 +77,24 @@ export class FileAccess {
     const entries=await tree(c.workspace,subpath||'.');
     return {mode,workspace:c.workspace,entries:entries.filter(e=>!SENSITIVE_NAME.test(e.name)&&e.name!=='.git'),grants:granted};
   }
-  async read(id:string,path:string):Promise<{path:string;text:string}>{
+  async resolveReadable(id:string,path:string):Promise<string>{
     const {c}=this.scope(id), mode=this.getMode();
     const baseDir=c.workspace?await realpath(c.workspace):process.cwd();
     const actual=await resolvedFile(path,baseDir);
     await this.assertPublic(actual);
     const grant=this.store.object<Grant>('grant',`${id}:${actual.toLowerCase()}`);
-    if(grant&&grant.path===actual&&await realpath(grant.path)===actual)return extract(actual);
+    if(grant&&grant.path===actual&&await realpath(grant.path)===actual)return actual;
     const attachDir=this.attachmentsDir(c.id);
-    if(attachDir&&inside(resolve(attachDir),actual))return extract(actual);
-    if(c.workspace&&inside(baseDir,actual)&&(mode==='auto'||mode==='turbo'))return extract(actual);
-    if(mode==='turbo')return extract(actual);
+    if(attachDir&&inside(resolve(attachDir),actual))return actual;
+    if(c.workspace&&inside(baseDir,actual)&&(mode==='auto'||mode==='turbo'))return actual;
+    if(mode==='turbo')return actual;
     throw new ApplicationError('FORBIDDEN',mode==='strict'?'严格模式下此会话没有该文件的读取授权。':'此文件位于课程工作区外，请授权或切换至完全开放模式。');
   }
+  async read(id:string,path:string):Promise<{path:string;text:string}>{
+    return extract(await this.resolveReadable(id,path));
+  }
+  async info(id:string,path:string){return documentInfo(await this.resolveReadable(id,path));}
+  async search(id:string,path:string,query:string,maxHits?:number){return documentSearch(await this.resolveReadable(id,path),query,maxHits);}
+  async readRange(id:string,path:string,opts?:DocumentReadOptions){return documentRead(await this.resolveReadable(id,path),opts);}
+  async view(id:string,path:string,opts?:{page?:number;slide?:number}){return documentView(await this.resolveReadable(id,path),opts);}
 }
