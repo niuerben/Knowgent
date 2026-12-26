@@ -788,6 +788,19 @@ function conversation(s,side=false){
   const plainPreview=(raw,max=140)=>String(raw??'').replace(/```[\s\S]*?```/g,' [代码] ').replace(/[#>*_`~\[\]()]/g,' ').replace(/\s+/g,' ').trim().slice(0,max);
   const formatClock=iso=>{if(!iso)return '';const d=new Date(iso);return Number.isNaN(d.getTime())?'':`${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;};
   let turnEntries=[],scrollRaf=0;
+  function updateRailFade(){
+    if(turnRail.hidden)return;
+    const overflow=turnRail.scrollHeight>turnRail.clientHeight+4;
+    turnRail.classList.toggle('fade-top',overflow&&turnRail.scrollTop>4);
+    turnRail.classList.toggle('fade-bottom',overflow&&turnRail.scrollHeight-turnRail.scrollTop-turnRail.clientHeight>4);
+  }
+  turnRail.addEventListener('scroll',updateRailFade,{passive:true});
+  turnRail.addEventListener('wheel',e=>{
+    if(turnRail.scrollHeight<=turnRail.clientHeight+4)return;
+    e.preventDefault();e.stopPropagation();
+    turnRail.scrollTop+=e.deltaY;
+    updateRailFade();
+  },{passive:false});
   function syncTurnHighlight(){
     if(!turnEntries.length||!transcript.isConnected||!transcript.clientHeight)return;
     const baseTop=transcript.getBoundingClientRect().top+Math.min(140,transcript.clientHeight*0.28);
@@ -808,6 +821,7 @@ function conversation(s,side=false){
         turnRail.scrollTo({top:Math.max(0,top),behavior:'auto'});
       }
     });
+    updateRailFade();
   }
   function updateTurnRail(turns){
     hideTurnPreview();
