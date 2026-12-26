@@ -31,6 +31,17 @@ function webSource(url: string, title?: string): WebSourceItem | undefined {
   const host = hostOf(trimmed);
   return { title: title?.trim() || host, url: trimmed, host };
 }
+function classifyPiError(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const s = raw.toLowerCase();
+  if (/timed?\s*out|etimedout|deadline/i.test(s)) return '模型请求超时（上游接口响应过慢或网络波动），请重试。';
+  if (/\b429\b|rate.?limit|too many requests|quota/i.test(s)) return '模型接口触发限流或额度受限（HTTP 429），请稍后重试。';
+  if (/\b(401|403)\b|unauthoriz|invalid.?api.?key|authentication/i.test(s)) return '模型 API 鉴权失败，请检查设置中的 API Key 与模型配置。';
+  if (/context.?length|maximum context|too many tokens|token limit/i.test(s)) return '当前对话上下文超出模型长度上限，建议精简资料或新开会话后重试。';
+  if (/\b(502|503|504)\b|overloaded|bad gateway|service unavailable/i.test(s)) return '模型服务端暂时繁忙或不可用（5xx），请稍后重试。';
+  if (/econnreset|econnrefused|enotfound|fetch failed|socket hang up|network/i.test(s)) return '网络连接中断，无法访问模型接口，请检查网络或代理后重试。';
+  return undefined;
+}
 function messageText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
@@ -222,7 +233,11 @@ ${REVIEW_RULES}
     if(readFile)tools.push({name:'read_authorized_file',label:'读取本地资料文件',description:'读取当前课程工作区、用户附加文件或当前权限模式允许的本地文件。大文档或 Office 文档优先使用 document_info/search/read/view。',parameters:Type.Object({path:Type.String({minLength:1,maxLength:4000})},{additionalProperties:false}),execute:async(_id,input)=>({content:[{type:'text',text:JSON.stringify(await readFile((input as {path:string}).path))}],details:{}})});
     const { session } = await createAgentSession({
       cwd: this.root, agentDir: this.root, modelRuntime: runtime, model: configured?.model ?? faux!.getModel(), thinkingLevel: 'off', sessionManager: manager,
-      settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off' }),
+      settingsManager: SettingsManager.inMemory({
+        compaction: { enabled: false },
+        retry: faux ? { enabled: false } : { enabled: true, maxRetries: 2, baseDelayMs: 1500, maxAgentDelayMs: 6000, provider: { timeoutMs: 120000, maxRetries: 1 } },
+        cacheWarming: 'off',
+      }),
       resourceLoader, noTools: 'builtin', tools: tools.map((tool) => tool.name), customTools: tools,
     });
     const ordinary=[...ordinaryTools(spec.role),...(spec.role==='teacher'&&bindings?.suggestFinish?['suggest_finish']:[]),...(spec.role==='main'&&bindings?.plan?['plan_learning','propose_route']:[]),...(listFiles?['list_workspace_files']:[]),...(docs?['document_info','document_search','document_read','document_view']:[]),...(web?['web_search','web_fetch']:[]),...(readFile?['read_authorized_file']:[])];
@@ -352,7 +367,11 @@ ${REVIEW_RULES}
       });
       await session.prompt(text);
       const last = session.messages.findLast((message) => message.role === 'assistant');
-      if (!settled || !last || last.stopReason === 'error' || last.stopReason === 'aborted') throw new Error('Unsuccessful Pi run');
+      if (!settled || !last || last.stopReason === 'error' || last.stopReason === 'aborted') {
+        const hint = last && 'errorMessage' in last && typeof last.errorMessage === 'string' ? classifyPiError(last.errorMessage) : undefined;
+        if (hint) throw new ApplicationError('RUNTIME_ERROR', hint);
+        throw new Error('Unsuccessful Pi run');
+      }
       if (options && !requiredToolSucceeded) throw new Error('Required business tool failed');
       const response = session.getLastAssistantText() ?? '';
 

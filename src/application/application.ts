@@ -373,7 +373,7 @@ export class TeachingApplication implements ApplicationApi {
       if(partial && !this.retired.has(session.id))this.addMessage(session.id,{id:randomUUID(),runId,role:'assistant',text:partial,trace:buildTrace(),incomplete:true});
       session.status = 'open';
       this.saveSession(session);
-      const message = '本轮运行失败；工具结果可能已持久化，请查询报告和学习状态后重试。';
+      const message = error instanceof ApplicationError ? error.message : '本轮运行失败；工具结果可能已持久化，请查询报告和学习状态后重试。';
       this.emit(requestId, session.id, { type: 'run.failed', runId, code: 'RUNTIME_ERROR', message });
       return error instanceof ApplicationError ? this.failure(requestId, error.code, error.message) : this.failure(requestId, 'RUNTIME_ERROR', message);
     } finally { this.activeRuns.delete(session.id);this.stoppedRuns.delete(runId); }
