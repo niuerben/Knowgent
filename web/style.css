@@ -167,13 +167,9 @@ dialog[open]::backdrop{backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4p
 .compose-editor{width:100%;min-height:46px;max-height:200px;overflow-y:auto;padding:4px 2px;font:inherit;font-size:14.5px;line-height:1.65;color:var(--ink);outline:none;white-space:pre-wrap;word-break:break-word}
 .compose-editor:empty::before{content:attr(data-placeholder);color:var(--muted);pointer-events:none}
 .compose-editor.disabled{opacity:.65;cursor:not-allowed}
-.inline-file-token{display:inline-flex;align-items:baseline;gap:4px;padding:0 5px;margin:0 1px;border-radius:5px;color:#2563eb;background:color-mix(in srgb,#2563eb 8%,transparent);font-weight:500;user-select:all;vertical-align:baseline;cursor:default;transition:background-color .14s var(--ease-out)}
-:root[data-theme="dark"] .inline-file-token{color:#60a5fa;background:color-mix(in srgb,#60a5fa 14%,transparent)}
-@media(prefers-color-scheme:dark){:root:not([data-theme="light"]) .inline-file-token{color:#60a5fa;background:color-mix(in srgb,#60a5fa 14%,transparent)}}
-.inline-file-token:hover{background:color-mix(in srgb,#2563eb 14%,transparent)}
-.inline-file-glyph{font-family:var(--mono,ui-monospace,monospace);font-size:11.5px;font-weight:700;color:#d97706;letter-spacing:-.02em}
-:root[data-theme="dark"] .inline-file-glyph{color:#fbbf24}
-@media(prefers-color-scheme:dark){:root:not([data-theme="light"]) .inline-file-glyph{color:#fbbf24}}
+.inline-file-token{display:inline-flex;align-items:baseline;gap:4px;padding:0 5px;margin:0 1px;border-radius:5px;color:var(--accent);background:var(--accent-soft);border:1px solid color-mix(in oklch,var(--accent) 18%,transparent);font-weight:560;user-select:all;vertical-align:baseline;cursor:default;transition:background-color .14s var(--ease-out),border-color .14s var(--ease-out)}
+.inline-file-token:hover{background:color-mix(in oklch,var(--accent) 14%,var(--accent-soft));border-color:color-mix(in oklch,var(--accent) 32%,transparent)}
+.inline-file-glyph{font-family:var(--mono,ui-monospace,monospace);font-size:11.5px;font-weight:700;color:var(--accent);opacity:.72;letter-spacing:-.02em}
 .perm-trigger{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 9px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);font-size:12.5px;font-weight:550;cursor:pointer;transition:background-color .14s var(--ease-out),color .14s var(--ease-out)}
 .perm-trigger:hover{background:var(--soft);color:var(--ink)}
 .perm-trigger svg{width:14px;height:14px;flex:none}
