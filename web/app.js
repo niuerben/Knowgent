@@ -530,6 +530,52 @@ function conversation(s,side=false){
   };
   let mentionMenu=null,mentionItems=[],mentionIndex=0,mentionRange=null;
   const closeMention=()=>{mentionMenu?.remove();mentionMenu=null;mentionItems=[];mentionIndex=0;mentionRange=null;};
+  const SLASH_COMMANDS=[{name:'compact',icon:'compact',desc:'压缩当前对话历史，释放上下文窗口空间（可附带保留重点）'}];
+  let slashMenu=null,slashItems=[],slashIndex=0;
+  const closeSlash=()=>{slashMenu?.remove();slashMenu=null;slashItems=[];slashIndex=0;};
+  function updateSlash(){
+    if(input.querySelector('.inline-file-token')){closeSlash();return;}
+    const raw=input.textContent??'';
+    const match=raw.match(/^\/([a-z0-9-]*)$/i);
+    if(!match){closeSlash();return;}
+    const q=match[1].toLowerCase();
+    const matched=SLASH_COMMANDS.filter(c=>c.name.startsWith(q));
+    if(!matched.length){closeSlash();return;}
+    closeMention();
+    slashItems=matched;slashIndex=0;
+    if(!slashMenu){slashMenu=el('div',{class:'slash-menu',role:'listbox','aria-label':'斜杠命令'});compose.style.position='relative';compose.append(slashMenu);}
+    renderSlash();
+  }
+  function renderSlash(){
+    if(!slashMenu)return;
+    slashMenu.replaceChildren(...slashItems.map((item,idx)=>el('button',{type:'button',role:'option',class:`slash-item${idx===slashIndex?' active':''}`,onmousedown:e=>{e.preventDefault();pickSlash(item.name);}},icon(item.icon,15),el('strong',{},`/${item.name}`),el('span',{},item.desc))));
+  }
+  function pickSlash(cmdName){
+    closeSlash();
+    input.textContent=`/${cmdName}`;
+    const r=document.createRange();r.selectNodeContents(input);r.collapse(false);
+    const sel=window.getSelection();sel?.removeAllRanges();sel?.addRange(r);
+    syncDraft();
+    if(cmdName==='compact'&&!submit.disabled)void runCompact('');
+  }
+  async function runCompact(instructions=''){
+    if(editorDisabled||submit.dataset.sending==='true')return;
+    closeSlash();closeMention();
+    submit.dataset.sending='true';submit.disabled=true;
+    notice('正在压缩上下文…');
+    try{
+      const res=await command({type:'session.compact',sessionId:s.id,...(instructions.trim()?{instructions:instructions.trim()}:{})});
+      input.replaceChildren();draft.text='';draft.parts=[];save();
+      const hist=histories.get(s.id);
+      if(hist&&res.contextUsage){hist.contextUsage=res.contextUsage;updateContextRing(res.contextUsage);}
+      notice(`已压缩上下文：${formatTokens(res.tokensBefore)} → ${formatTokens(res.tokensAfter)} tokens`);
+      await loadConversation(s.id);
+    }catch(error){
+      notice(error.message||'上下文压缩失败。',true);
+    }finally{
+      delete submit.dataset.sending;submit.disabled=editorDisabled;
+    }
+  }
   async function updateMention(){
     const sel=window.getSelection();
     if(!sel||!sel.rangeCount||!sel.isCollapsed||!courses.get(s.courseId)?.workspace){closeMention();return;}
@@ -560,22 +606,30 @@ function conversation(s,side=false){
   }
   input.oninput=()=>{
     if(!input.textContent&&!input.querySelector('.inline-file-token'))input.replaceChildren();
-    rememberRange();syncDraft();void updateMention();
+    rememberRange();syncDraft();updateSlash();if(!slashMenu)void updateMention();
   };
   input.onkeyup=rememberRange;input.onmouseup=rememberRange;
-  input.onblur=()=>setTimeout(closeMention,140);
+  input.onblur=()=>setTimeout(()=>{closeMention();closeSlash();},140);
   const send=act(async()=>{
     if(editorDisabled)return;
-    closeMention();
+    closeMention();closeSlash();
     const {text,files:paths}=serializeEditor();
     const cleanText=text.trim();
     if(!cleanText&&!paths.length)return;
+    const compactMatch=!paths.length&&cleanText.match(/^\/compact(?:\s+([\s\S]*))?$/i);
+    if(compactMatch){await runCompact(compactMatch[1]??'');return;}
     const payload=paths.length?{type:'message.attach',sessionId:s.id,text:cleanText||'请读取并讨论这些资料。',files:paths}:{type:'message.send',sessionId:s.id,text:cleanText};
     const signature=JSON.stringify(payload);const requestId=draft.pending?.signature===signature?draft.pending.id:crypto.randomUUID();draft.pending={signature,id:requestId};save();
     submit.dataset.sending='true';submit.disabled=true;try{const task=await command({...payload,requestId});rememberTask(task);const now=serializeEditor();if(now.text.trim()===cleanText&&JSON.stringify(now.files)===JSON.stringify(payload.files??[])){input.replaceChildren();draft.text='';draft.parts=[];draft.images=[];draft.files=[];delete draft.pending;}touch(s);save();attachments();if(ui.nav==='chat')renderLeft();updateConversation(s.id);}finally{delete submit.dataset.sending;submit.disabled=editorDisabled;}
   });
   const submit=ib('up','发送消息',send,{class:'icon-button send-button'});
   input.onkeydown=e=>{
+    if(slashMenu&&slashItems.length){
+      if(e.key==='ArrowDown'){e.preventDefault();slashIndex=(slashIndex+1)%slashItems.length;renderSlash();return;}
+      if(e.key==='ArrowUp'){e.preventDefault();slashIndex=(slashIndex+slashItems.length-1)%slashItems.length;renderSlash();return;}
+      if(e.key==='Enter'||e.key==='Tab'){e.preventDefault();pickSlash(slashItems[slashIndex].name);return;}
+      if(e.key==='Escape'){e.preventDefault();closeSlash();return;}
+    }
     if(mentionMenu&&mentionItems.length){
       if(e.key==='ArrowDown'){e.preventDefault();mentionIndex=(mentionIndex+1)%mentionItems.length;renderMention();return;}
       if(e.key==='ArrowUp'){e.preventDefault();mentionIndex=(mentionIndex+mentionItems.length-1)%mentionItems.length;renderMention();return;}
@@ -650,8 +704,65 @@ function conversation(s,side=false){
   const add=ib('clip','上传本地文件（或直接拖拽/粘贴图片）',()=>filePicker.click());
   const mode=PERMISSION_MODES.find(m=>m.id===currentPermissionMode())??PERMISSION_MODES[1];
   const permBtn=el('button',{type:'button',class:'perm-trigger','aria-haspopup':'menu',title:`文件读取权限：${mode.label}（${mode.desc}）`,onclick:()=>openPermissionMenu(permBtn)},icon(mode.icon,14),el('span',{},mode.label),icon('down',12));
+  const ctxRingSvg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  ctxRingSvg.setAttribute('viewBox','0 0 20 20');ctxRingSvg.setAttribute('width','18');ctxRingSvg.setAttribute('height','18');ctxRingSvg.setAttribute('aria-hidden','true');
+  const ctxTrack=document.createElementNS('http://www.w3.org/2000/svg','circle');
+  for(const [k,v] of Object.entries({cx:'10',cy:'10',r:'7.2',fill:'none',stroke:'currentColor','stroke-width':'2.2',opacity:'0.22'}))ctxTrack.setAttribute(k,v);
+  const ctxCircumference=2*Math.PI*7.2;
+  const ctxArc=document.createElementNS('http://www.w3.org/2000/svg','circle');
+  for(const [k,v] of Object.entries({cx:'10',cy:'10',r:'7.2',fill:'none',stroke:'currentColor','stroke-width':'2.2','stroke-linecap':'round',transform:'rotate(-90 10 10)','stroke-dasharray':String(ctxCircumference),'stroke-dashoffset':String(ctxCircumference)}))ctxArc.setAttribute(k,v);
+  ctxRingSvg.append(ctxTrack,ctxArc);
+  let latestContextUsage=null,ctxPopover=null;
+  const closeCtxPopover=()=>{ctxPopover?.remove();ctxPopover=null;document.removeEventListener('pointerdown',outsideCtx,true);document.removeEventListener('keydown',escCtx,true);};
+  const outsideCtx=e=>{if(ctxPopover&&!ctxPopover.contains(e.target)&&!ctxBtn.contains(e.target))closeCtxPopover();};
+  const escCtx=e=>{if(e.key==='Escape')closeCtxPopover();};
+  function formatTokens(n){
+    if(!Number.isFinite(n)||n<=0)return '0';
+    if(n<1000)return String(Math.round(n));
+    const k=n/1000;
+    return `${k>=100?Math.round(k):k.toFixed(1).replace(/\.0$/,'')}K`;
+  }
+  function updateContextRing(usage){
+    latestContextUsage=usage??null;
+    const pct=Math.max(0,Math.min(100,usage?.percent??0));
+    ctxArc.setAttribute('stroke-dashoffset',String(ctxCircumference*(1-pct/100)));
+    ctxBtn.classList.toggle('warn',pct>=75&&pct<90);
+    ctxBtn.classList.toggle('danger',pct>=90);
+    ctxBtn.title=usage?`上下文窗口：已用 ${Math.round(pct)}%（${formatTokens(usage.totalUsed)} / ${formatTokens(usage.contextWindow)} tokens）`:'上下文窗口用量';
+  }
+  function openContextPopover(){
+    if(ctxPopover){closeCtxPopover();return;}
+    const u=latestContextUsage??{contextWindow:128000,totalUsed:0,instructionsAndTools:0,conversation:0,free:128000,percent:0};
+    const instPct=u.contextWindow>0?Math.min(100,(u.instructionsAndTools/u.contextWindow)*100):0;
+    const convPct=u.contextWindow>0?Math.min(100-instPct,(u.conversation/u.contextWindow)*100):0;
+    const pctLabel=Math.round(u.percent);
+    const bar=el('div',{class:'ctx-bar'},
+      el('span',{class:'ctx-bar-inst',style:`width:${instPct.toFixed(2)}%`}),
+      el('span',{class:'ctx-bar-conv',style:`width:${convPct.toFixed(2)}%`})
+    );
+    const compactBtn=el('button',{type:'button',class:'ctx-compact-btn',disabled:editorDisabled||submit.dataset.sending==='true',onclick:()=>{closeCtxPopover();void runCompact('');}},icon('compact',13),el('span',{},'压缩上下文 (/compact)'));
+    ctxPopover=el('div',{class:'ctx-popover',role:'dialog','aria-label':'Context Window'},
+      el('div',{class:'ctx-title'},'Context Window'),
+      el('div',{class:'ctx-summary'},el('strong',{},`${pctLabel}% used`),el('span',{class:'muted'},`${formatTokens(u.totalUsed)} of ${formatTokens(u.contextWindow)} tokens`)),
+      bar,
+      el('div',{class:'ctx-rows'},
+        el('div',{class:'ctx-row'},el('span',{class:'ctx-row-label'},el('i',{class:'ctx-dot inst'}),'Instructions and tools'),el('span',{class:'ctx-row-val'},formatTokens(u.instructionsAndTools))),
+        el('div',{class:'ctx-row'},el('span',{class:'ctx-row-label'},el('i',{class:'ctx-dot conv'}),'Conversation'),el('span',{class:'ctx-row-val'},formatTokens(u.conversation))),
+        el('div',{class:'ctx-row'},el('span',{class:'ctx-row-label'},el('i',{class:'ctx-dot free'}),'Free'),el('span',{class:'ctx-row-val'},formatTokens(u.free)))
+      ),
+      el('div',{class:'ctx-foot'},compactBtn)
+    );
+    document.body.append(ctxPopover);
+    const rect=ctxBtn.getBoundingClientRect();
+    const w=ctxPopover.offsetWidth||276,h=ctxPopover.offsetHeight||210;
+    ctxPopover.style.left=`${Math.max(8,Math.min(rect.right-w,innerWidth-w-8))}px`;
+    ctxPopover.style.top=`${Math.max(8,rect.top-h-8)}px`;
+    document.addEventListener('pointerdown',outsideCtx,true);
+    document.addEventListener('keydown',escCtx,true);
+  }
+  const ctxBtn=el('button',{type:'button',class:'icon-button ctx-ring-btn',title:'上下文窗口用量','aria-label':'查看上下文窗口用量',onclick:openContextPopover},ctxRingSvg);
   const stop=ib('stop','停止当前回复并暂停队列',act(async()=>{await command({type:'run.stop',sessionId:s.id});await refreshTasks();}),{class:'icon-button stop-button'});
-  compose.append(filePicker,attachmentRow,input,el('div',{class:'compose-toolbar'},el('div',{class:'tool-row'},add),el('div',{class:'tool-row'},permBtn,stop,submit)));
+  compose.append(filePicker,attachmentRow,input,el('div',{class:'compose-toolbar'},el('div',{class:'tool-row'},add),el('div',{class:'tool-row'},permBtn,ctxBtn,stop,submit)));
   input.onpaste=e=>{
     const items=[...(e.clipboardData?.items??[])].filter(it=>it.kind==='file'&&it.type.startsWith('image/'));
     if(items.length){
@@ -694,13 +805,14 @@ function conversation(s,side=false){
     input.classList.toggle('disabled',editorDisabled);
     input.setAttribute('data-placeholder',placeholder||defaultPlaceholder);
   };
-  panes.set(s.id,{root,side,conceptBar,messages,transcript,queue,input,setDisabled,submit,stop,compose,reportAction,permBtn});attachments();updateConversation(s.id,true);return root;
+  panes.set(s.id,{root,side,conceptBar,messages,transcript,queue,input,setDisabled,submit,stop,compose,reportAction,permBtn,updateContextRing});attachments();updateConversation(s.id,true);return root;
 }
 function rememberTask(task){if(!task?.id)return;const previous=tasks.get(task.id);if(!previous||task.revision>=previous.revision)tasks.set(task.id,task);}
 function updateConversation(id,scrollToEnd=false){
   const pane=panes.get(id),s=sessions.get(id);if(!pane||!s)return;
   if(s.role==='side'){const caption=pane.root.querySelector('.chat-heading-text p');if(caption)caption.textContent=`${courses.get(s.courseId)?.title??'教学'} · 来源：${s.sourceDeleted?`${s.sourceDisplayName??'来源会话'} · 已删除`:name(sessions.get(s.sourceSessionId))}`;}
   const history=histories.get(id),stored=history?.messages??[],partial=partials.get(id);
+  if(history?.contextUsage)pane.updateContextRing?.(history.contextUsage);
   const definitions=history?.conceptProjection?.currentConcepts??[];
   const ids=history?.conceptIds??definitions.map(c=>c.id);
   const concepts=s.role==='teacher'?conceptBadges(ids,history?.knownSet,definitions):null;
@@ -1120,7 +1232,7 @@ function receive(event,replay=false){
   if(event.type==='data.deleted'){removeLocal(event.courseId,id);refreshSoon();return;}
   if(['message.delta','thinking.delta','tool.started','tool.completed'].includes(event.type)){updateConversation(id);return;}
   if(event.type==='run.started'){updateConversation(id);void loadConversation(id).catch(()=>{});return;}
-  if(id&&['run.started','run.completed','run.failed','message.completed','card.created'].includes(event.type))void loadConversation(id).catch(()=>{});
+  if(id&&['run.started','run.completed','run.failed','message.completed','card.created','session.compacted'].includes(event.type))void loadConversation(id).catch(()=>{});
   if(event.type.startsWith('session.')||event.type==='course.updated'||event.type==='report.updated'||event.type==='card.route-applied'||event.type==='progress.changed')refreshSoon();
 }
 async function refreshVisible(){await Promise.allSettled([...new Set([activeSession()?.id,sideSession()?.id].filter(Boolean))].map(loadConversation));}

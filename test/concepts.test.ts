@@ -131,6 +131,11 @@ describe('概念 Known Set', () => {
     expect(() => validateConceptOrder(ordered, [{ from: 'skipped', to: 'shared', type: 'requires' }])).not.toThrow();
     expect(() => validateConceptOrder(ordered, [{ from: 'shared', to: 'skipped', type: 'requires' }])).toThrow(expect.objectContaining({ code: 'INVALID_ROUTE' }));
     expect(granularityWarnings(ordered, [{ from: 'shared', to: 'skipped', type: 'requires' }])[0]).toContain('时间倒挂');
+    const three = [node('n1', 'a'), node('n2', 'b'), node('n3', 'c')];
+    expect(() => validateConceptOrder(three, [
+      { from: 'a', to: 'b', type: 'requires' },
+      { from: 'a', to: 'c', type: 'requires' },
+    ])).toThrow(/共 2 处[\s\S]*a.*b[\s\S]*a.*c/);
   });
 
   it('拒绝同一对概念之间叠加多条关系（禁止重边）', () => {

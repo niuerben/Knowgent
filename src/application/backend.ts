@@ -167,6 +167,13 @@ export class TeachingBackend {
       }
       case 'session.rename':case 'session.pin':{const session=this.core.updatePresentation(c.sessionId,c.type==='session.rename'?{customName:c.name.trim()}:{pinned:c.pinned});this.publish('session.presentation-changed',{sessionId:c.sessionId,courseId:session.courseId,session});return {session};}
       case 'teaching.delete':case 'side.delete':case 'session.delete':return deleteHistory(this,c);
+      case 'session.compact':{
+        this.session(c.sessionId);
+        this.runtimeDefaultModel();
+        const result=await this.core.compactSession(c.sessionId,c.instructions);
+        this.publish('session.compacted',{sessionId:c.sessionId,tokensBefore:result.tokensBefore,tokensAfter:result.tokensAfter,contextUsage:result.contextUsage});
+        return result;
+      }
       default:{if(c.type==='session.open-main'||c.type==='session.open-teacher'||c.type==='session.next'){
           // Existing sessions use submission-time model snapshots; new sessions use current settings.
           this.runtimeDefaultModel();
@@ -202,8 +209,10 @@ export class TeachingBackend {
           const nodeConcepts = record?.view.role === 'teacher'
             ? (record.spec.node?.conceptIds?.length ? record.spec.node.conceptIds : route?.nodes.find(n => n.id === record.view.nodeId)?.conceptIds)
             : undefined;
+          const contextUsage = c.type === 'conversation.get' ? this.runtime.contextUsage?.(c.sessionId) : undefined;
           return { ...result, data: { ...result.data, ...(knownSet ? { knownSet } : {}),
             ...(nodeConcepts?.length ? { conceptIds: nodeConcepts } : {}),
+            ...(contextUsage ? { contextUsage } : {}),
             ...(record?.view.role === 'teacher' && record.spec.conceptProjection ? { conceptProjection: record.spec.conceptProjection } : {}) } };
         }
         case 'editor.get':data=this.revisions.get(c.courseId,c.target)??null;break;

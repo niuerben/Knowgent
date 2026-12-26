@@ -68,6 +68,20 @@ export interface SessionView {
   status: 'open' | 'running' | 'closed';
   interrupted?: boolean;
 }
+export interface SessionContextUsage {
+  contextWindow: number;
+  totalUsed: number;
+  instructionsAndTools: number;
+  conversation: number;
+  free: number;
+  percent: number;
+}
+export interface SessionCompactResult {
+  tokensBefore: number;
+  tokensAfter: number;
+  summary: string;
+  contextUsage?: SessionContextUsage;
+}
 export interface WebSourceItem {
   title: string;
   url: string;
@@ -168,4 +182,6 @@ export interface SessionRuntime {
   send(sessionId: string, text: string, emit: (event: RuntimeEvent) => void, options?: RuntimeSendOptions): Promise<string>;
   close(sessionId: string): Promise<void>;
   readOriginal?(sessionId: string, entryId: string): Promise<OriginalMessage | undefined>;
+  contextUsage?(sessionId: string, modelWindowHint?: number): SessionContextUsage | undefined;
+  compact?(sessionId: string, customInstructions?: string): Promise<SessionCompactResult>;
 }

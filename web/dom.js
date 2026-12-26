@@ -44,6 +44,7 @@ const paths={
   shieldAlert:'M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z M12 8.5v4 M12 15.5h.01',
   globe:'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M2 12h20 M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z',
   search:'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M21 21l-4.35-4.35',
+  compact:'m8 5 4 4 4-4M8 19l4-4 4 4',
 };
 export function icon(name,size=18){
   if(name==='logo')return brandLogo(size);

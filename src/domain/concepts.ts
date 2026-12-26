@@ -85,12 +85,19 @@ export function validateConceptOrder(nodes: readonly Pick<NodeDefinition, 'title
   nodes.forEach((node, index) => {
     for (const cid of node.conceptIds ?? []) if (!firstIndex.has(cid)) firstIndex.set(cid, index);
   });
+  const violations: string[] = [];
   for (const r of relations) {
     if (r.type !== 'requires') continue;
     const fromAt = firstIndex.get(r.from), toAt = firstIndex.get(r.to);
     if (fromAt !== undefined && toAt !== undefined && toAt > fromAt) {
-      throw new ApplicationError('INVALID_ROUTE', `概念先修时间倒挂：${r.from}（首次出现于第 ${fromAt + 1} 节）依赖 ${r.to}（首次出现于第 ${toAt + 1} 节），请调整节点顺序或修正 conceptIds/conceptRelations。`);
+      violations.push(`${r.from}（首次出现于第 ${fromAt + 1} 节）依赖 ${r.to}（首次出现于第 ${toAt + 1} 节）`);
     }
+  }
+  if (violations.length === 1) {
+    throw new ApplicationError('INVALID_ROUTE', `概念先修时间倒挂：${violations[0]}，请调整节点顺序或修正 conceptIds/conceptRelations。`);
+  }
+  if (violations.length > 1) {
+    throw new ApplicationError('INVALID_ROUTE', `概念先修时间倒挂（共 ${violations.length} 处，请一次性全部修正后再提交）：\n- ${violations.join('\n- ')}`);
   }
 }
 

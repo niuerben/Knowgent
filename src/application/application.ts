@@ -488,4 +488,13 @@ export class TeachingApplication implements ApplicationApi {
     for(const id of ids){await this.runtime.close(id);this.sessions.delete(id);this.stored.delete(id);this.conversations.delete(id);this.activeRuntime.delete(id);}
   }
   async releaseRuntime(id:string):Promise<void> { await this.runtime.close(id);this.activeRuntime.delete(id); }
+  async compactSession(id:string,instructions?:string):Promise<import('./contracts.ts').SessionCompactResult> {
+    if (!this.runtime.compact) throw new ApplicationError('NOT_SUPPORTED', '当前运行时不支持上下文压缩。');
+    const session = this.sessions.get(id);
+    if (!session || this.retired.has(id)) throw new ApplicationError('NOT_FOUND', '会话不存在或已删除。');
+    if (session.status === 'closed') throw new ApplicationError('CLOSED', '会话已关闭，无法压缩上下文。');
+    if (session.status === 'running') throw new ApplicationError('BUSY', '当前会话正在生成回复，请等待完成后再压缩。');
+    await this.ensureRuntime(session);
+    return this.runtime.compact(id, instructions);
+  }
 }

@@ -1,5 +1,6 @@
 import {resolveSessionReference} from './session-paths.ts';
 import { mkdir } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createAgentSession, createExtensionRuntime, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { ResourceLoader, ToolDefinition } from '@earendil-works/pi-coding-agent';
@@ -8,7 +9,7 @@ import { Type } from 'typebox';
 import { Check } from 'typebox/value';
 import type { ReportPayload, ReportReviewContext } from '../domain/reports.ts';
 import { ASSESSMENT_RULES, REVIEW_RULES, SubmissionSchema, AuditSchema, submittedReport, auditDecision, assessmentOf } from '../domain/assessment.ts';
-import type { RuntimeEvent, RuntimeSessionSpec, SessionRuntime, WebSourceItem } from '../application/contracts.ts';
+import type { RuntimeEvent, RuntimeSessionSpec, SessionCompactResult, SessionContextUsage, SessionRuntime, WebSourceItem } from '../application/contracts.ts';
 import type { OriginalMessage, RuntimeBindings, RuntimeOpenOptions, RuntimeReference, RuntimeSendOptions } from '../application/learning-ports.ts';
 import type { ModelSelection } from '../application/planning-ports.ts';
 import { ApplicationError } from '../application/errors.ts';
@@ -21,7 +22,26 @@ import type { PlanningView } from '../domain/planning.ts';
 import { fixtureDraft } from './fixture-curriculum.ts';
 
 type PiSession = Awaited<ReturnType<typeof createAgentSession>>['session'];
-type Entry = { session: PiSession; faux?: ReturnType<typeof fauxProvider>; spec: RuntimeSessionSpec; bindings?: RuntimeBindings; reviewTarget?: string; reviewContext?: ReportReviewContext; allowSubmit?: boolean };
+type Entry = { session: PiSession; faux?: ReturnType<typeof fauxProvider>; spec: RuntimeSessionSpec; bindings?: RuntimeBindings; tools?: ToolDefinition[]; reviewTarget?: string; reviewContext?: ReportReviewContext; allowSubmit?: boolean };
+function estimateTokens(text: string): number {
+  if (!text) return 0;
+  let cjk = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x2e80 && code <= 0x9fff || code >= 0xf900 && code <= 0xfaff) cjk++;
+  }
+  const other = text.length - cjk;
+  return Math.ceil(cjk * 0.72 + other * 0.27);
+}
+function buildContextUsage(contextWindow: number, totalUsed: number, instructionsAndTools: number): SessionContextUsage {
+  const win = Math.max(1024, Math.round(contextWindow));
+  const inst = Math.min(win, Math.max(0, Math.round(instructionsAndTools)));
+  const total = Math.min(win, Math.max(inst, Math.round(totalUsed)));
+  const conversation = Math.max(0, total - inst);
+  const free = Math.max(0, win - total);
+  const percent = Math.min(100, Math.round((total / win) * 1000) / 10);
+  return { contextWindow: win, totalUsed: total, instructionsAndTools: inst, conversation, free, percent };
+}
 function hostOf(raw: string): string {
   try { return new URL(raw).hostname || raw; } catch { return raw; }
 }
@@ -234,7 +254,7 @@ ${REVIEW_RULES}
     const { session } = await createAgentSession({
       cwd: this.root, agentDir: this.root, modelRuntime: runtime, model: configured?.model ?? faux!.getModel(), thinkingLevel: 'off', sessionManager: manager,
       settingsManager: SettingsManager.inMemory({
-        compaction: { enabled: false },
+        compaction: faux ? { enabled: false } : { enabled: true },
         retry: faux ? { enabled: false } : { enabled: true, maxRetries: 2, baseDelayMs: 1500, maxAgentDelayMs: 6000, provider: { timeoutMs: 120000, maxRetries: 1 } },
         cacheWarming: 'off',
       }),
@@ -243,7 +263,7 @@ ${REVIEW_RULES}
     const ordinary=[...ordinaryTools(spec.role),...(spec.role==='teacher'&&bindings?.suggestFinish?['suggest_finish']:[]),...(spec.role==='main'&&bindings?.plan?['plan_learning','propose_route']:[]),...(listFiles?['list_workspace_files']:[]),...(docs?['document_info','document_search','document_read','document_view']:[]),...(web?['web_search','web_fetch']:[]),...(readFile?['read_authorized_file']:[])];
     session.setActiveToolsByName(ordinary);
     this.activeTools.set(id,ordinary);
-    this.sessions.set(id, { session, faux, spec: structuredClone(spec), bindings });
+    this.sessions.set(id, { session, faux, spec: structuredClone(spec), bindings, tools });
     return { sessionId: manager.getSessionId(), file: manager.getSessionFile()! };
   }
   async readOriginal(id: string, entryId: string): Promise<OriginalMessage | undefined> {
@@ -374,6 +394,9 @@ ${REVIEW_RULES}
       }
       if (options && !requiredToolSucceeded) throw new Error('Required business tool failed');
       const response = session.getLastAssistantText() ?? '';
+      if (last.stopReason === 'length' && !response.trim()) {
+        throw new ApplicationError('RUNTIME_ERROR', '当前对话已达到模型上下文或输出长度上限，回复被截断。请在输入框输入 /compact 压缩上下文后重试。');
+      }
 
       return response;
     } finally {
@@ -389,4 +412,78 @@ ${REVIEW_RULES}
   private readonly activeTools=new Map<string,string[]>();
   private async abortBounded(session:PiSession):Promise<void>{let timer:ReturnType<typeof setTimeout>|undefined;try{await Promise.race([session.abort(),new Promise<void>(r=>{timer=setTimeout(r,2000);})]);}finally{if(timer)clearTimeout(timer);}}
   async stop(id:string):Promise<void>{const entry=this.sessions.get(id);if(entry)await this.abortBounded(entry.session);}
+  contextUsage(id: string, modelWindowHint = 128000): SessionContextUsage | undefined {
+    const entry = this.sessions.get(id);
+    if (entry) {
+      const { session, tools = [] } = entry;
+      const usage = session.getContextUsage();
+      const activeNames = new Set(session.getActiveToolNames());
+      const activeTools = tools.filter((t) => activeNames.has(t.name));
+      const toolSchemaText = JSON.stringify(activeTools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
+      const instructionsAndTools = estimateTokens(session.systemPrompt ?? '') + estimateTokens(toolSchemaText);
+      const contextWindow = usage?.contextWindow || session.model?.contextWindow || modelWindowHint;
+      let totalUsed = usage?.tokens ?? 0;
+      if (!totalUsed) {
+        const msgText = session.messages.map((m) => JSON.stringify('content' in m ? m.content : m)).join('\n');
+        totalUsed = instructionsAndTools + estimateTokens(msgText);
+      }
+      return buildContextUsage(contextWindow, totalUsed, instructionsAndTools);
+    }
+    const reference = this.references(id);
+    if (!reference) return undefined;
+    try {
+      const { path } = resolveSessionReference(dirname(this.root), reference, true, this.root);
+      if (!existsSync(path)) return undefined;
+      const lines = readFileSync(path, 'utf8').trim().split('\n').filter(Boolean);
+      let lastUsage = 0;
+      let trailingChars = 0;
+      for (const line of lines) {
+        let obj: Record<string, unknown>;
+        try { obj = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+        if (obj.type === 'compaction') {
+          lastUsage = 0;
+          trailingChars = typeof obj.summary === 'string' ? obj.summary.length : 0;
+          continue;
+        }
+        if (obj.type === 'message' && obj.message && typeof obj.message === 'object') {
+          const msg = obj.message as { role?: string; usage?: { totalTokens?: number; input?: number; cacheRead?: number }; content?: unknown };
+          const tokens = msg.usage?.totalTokens || ((msg.usage?.input ?? 0) + (msg.usage?.cacheRead ?? 0));
+          if (msg.role === 'assistant' && tokens > 0) {
+            lastUsage = tokens;
+            trailingChars = 0;
+          } else {
+            trailingChars += JSON.stringify(msg.content ?? '').length;
+          }
+        }
+      }
+      const baseInstructions = 2800;
+      const totalUsed = lastUsage > 0 ? lastUsage + Math.ceil(trailingChars * 0.35) : baseInstructions + Math.ceil(trailingChars * 0.35);
+      return buildContextUsage(modelWindowHint, totalUsed, baseInstructions);
+    } catch {
+      return undefined;
+    }
+  }
+  async compact(id: string, customInstructions?: string): Promise<SessionCompactResult> {
+    const entry = this.sessions.get(id);
+    if (!entry) throw new ApplicationError('NOT_FOUND', '会话运行时未就绪，请重试。');
+    if (entry.faux) throw new ApplicationError('NOT_SUPPORTED', '离线测试课程不支持上下文压缩。');
+    try {
+      const result = await entry.session.compact(customInstructions?.trim() || undefined);
+      const usage = this.contextUsage(id);
+      const tokensAfter = result.estimatedTokensAfter ?? usage?.totalUsed ?? 0;
+      return {
+        tokensBefore: result.tokensBefore,
+        tokensAfter,
+        summary: result.summary,
+        ...(usage ? { contextUsage: usage } : {}),
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : '';
+      if (/nothing to compact|already compacted|not enough|too few/i.test(msg)) {
+        throw new ApplicationError('CONFLICT', '当前对话较短，暂无需压缩。');
+      }
+      const hint = classifyPiError(msg);
+      throw new ApplicationError('RUNTIME_ERROR', hint ?? '上下文压缩失败，请稍后重试。');
+    }
+  }
 }
