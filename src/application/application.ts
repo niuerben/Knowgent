@@ -306,6 +306,24 @@ export class TeachingApplication implements ApplicationApi {
       : input.type === 'report.review' ? '请按每项标准和原始学生证据独立复核 assessment。真实失败和未检验报告同样可以接受；是否合并由程序比较复核结果与报告决定。' : input.text;
     this.emit(requestId, session.id, { type: 'run.started', runId });
     let partial='';
+    let thinking='';
+    const startedAt=Date.now();
+    let thinkingEndedAt:number|undefined;
+    let phaseActive=true;
+    const searched:Array<{title:string;url:string;host:string}>=[];
+    const opened:Array<{title:string;url:string;host:string}>=[];
+    const appendUnique=(target:Array<{title:string;url:string;host:string}>,items?:Array<{title:string;url:string;host:string}>)=>{
+      if(!items?.length)return;
+      for(const item of items){if(!target.some((e)=>e.url===item.url))target.push(item);}
+    };
+    const buildTrace=()=>{
+      const durationMs=Math.max(0,(thinkingEndedAt??Date.now())-startedAt);
+      const t:import('./contracts.ts').MessageTrace={durationMs};
+      if(thinking.trim())t.thinking=thinking.trim();
+      if(searched.length)t.searched=searched;
+      if(opened.length)t.opened=opened;
+      return t;
+    };
     try {
       await this.ensureRuntime(session);
       this.addMessage(session.id, { id: randomUUID(), runId, role: 'user', text: messageText });
@@ -314,10 +332,25 @@ export class TeachingApplication implements ApplicationApi {
       if (input.type === 'report.review') sendOptions = { mode: 'review', context: await this.learning!.reviewContext(session.id, input.reportId) };
       const modelText = await this.runtime.send(session.id, messageText, (event) => {
         if(this.retired.has(session.id)||this.stoppedRuns.has(runId)) return;
-        if(event.type==='text') partial+=event.delta;
-        if (event.type === 'text' && !sendOptions) this.emit(requestId, session.id, { type: 'message.delta', runId, delta: event.delta });
-        if (event.type === 'tool-start') this.emit(requestId, session.id, { type: 'tool.started', runId, toolCallId: event.toolCallId, toolName: event.toolName });
-        if (event.type === 'tool-end') this.emit(requestId, session.id, { type: 'tool.completed', runId, toolCallId: event.toolCallId, toolName: event.toolName, isError: event.isError });
+        if(event.type==='thinking'){
+          thinking+=event.delta;phaseActive=true;
+          if(!sendOptions)this.emit(requestId,session.id,{type:'thinking.delta',runId,delta:event.delta});
+        }
+        if(event.type==='text'){
+          partial+=event.delta;
+          if(phaseActive&&event.delta.trim()){thinkingEndedAt=Date.now();phaseActive=false;}
+          if(!sendOptions)this.emit(requestId,session.id,{type:'message.delta',runId,delta:event.delta});
+        }
+        if (event.type === 'tool-start'){
+          phaseActive=true;
+          this.emit(requestId, session.id, { type: 'tool.started', runId, toolCallId: event.toolCallId, toolName: event.toolName, ...(event.query?{query:event.query}:{}), ...(event.url?{url:event.url}:{}) });
+        }
+        if (event.type === 'tool-end'){
+          phaseActive=true;
+          appendUnique(searched,event.searched);
+          appendUnique(opened,event.opened);
+          this.emit(requestId, session.id, { type: 'tool.completed', runId, toolCallId: event.toolCallId, toolName: event.toolName, isError: event.isError, ...(event.searched?.length?{searched:event.searched}:{}), ...(event.opened?.length?{opened:event.opened}:{}) });
+        }
       }, sendOptions);
       if(this.stoppedRuns.has(runId)||this.retired.has(session.id))throw new Error('Stopped or deleted run');
       let text = modelText;
@@ -328,15 +361,16 @@ export class TeachingApplication implements ApplicationApi {
         text = operationReceipt(report, this.courses.states(session.courseId).find((item) => item.nodeId === report.nodeId));
         this.emit(requestId, session.id, { type: 'message.delta', runId, delta: text });
       }
-      this.addMessage(session.id, { id: randomUUID(), runId, role: 'assistant', text });
+      const trace=sendOptions?undefined:buildTrace();
+      this.addMessage(session.id, { id: randomUUID(), runId, role: 'assistant', text, ...(trace?{trace}:{}) });
       session.status = 'open';
       session.interrupted = false;
       this.saveSession(session);
-      this.emit(requestId, session.id, { type: 'message.completed', runId, text });
+      this.emit(requestId, session.id, { type: 'message.completed', runId, text, ...(trace?{trace}:{}) });
       this.emit(requestId, session.id, { type: 'run.completed', runId });
       return { ok: true, requestId, data: { kind: 'message', sessionId: session.id, runId, text } };
     } catch (error) {
-      if(partial && !this.retired.has(session.id))this.addMessage(session.id,{id:randomUUID(),runId,role:'assistant',text:partial,incomplete:true});
+      if(partial && !this.retired.has(session.id))this.addMessage(session.id,{id:randomUUID(),runId,role:'assistant',text:partial,trace:buildTrace(),incomplete:true});
       session.status = 'open';
       this.saveSession(session);
       const message = '本轮运行失败；工具结果可能已持久化，请查询报告和学习状态后重试。';

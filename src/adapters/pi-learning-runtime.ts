@@ -8,7 +8,7 @@ import { Type } from 'typebox';
 import { Check } from 'typebox/value';
 import type { ReportPayload, ReportReviewContext } from '../domain/reports.ts';
 import { ASSESSMENT_RULES, REVIEW_RULES, SubmissionSchema, AuditSchema, submittedReport, auditDecision, assessmentOf } from '../domain/assessment.ts';
-import type { RuntimeEvent, RuntimeSessionSpec, SessionRuntime } from '../application/contracts.ts';
+import type { RuntimeEvent, RuntimeSessionSpec, SessionRuntime, WebSourceItem } from '../application/contracts.ts';
 import type { OriginalMessage, RuntimeBindings, RuntimeOpenOptions, RuntimeReference, RuntimeSendOptions } from '../application/learning-ports.ts';
 import type { ModelSelection } from '../application/planning-ports.ts';
 import { ApplicationError } from '../application/errors.ts';
@@ -22,6 +22,15 @@ import { fixtureDraft } from './fixture-curriculum.ts';
 
 type PiSession = Awaited<ReturnType<typeof createAgentSession>>['session'];
 type Entry = { session: PiSession; faux?: ReturnType<typeof fauxProvider>; spec: RuntimeSessionSpec; bindings?: RuntimeBindings; reviewTarget?: string; reviewContext?: ReportReviewContext; allowSubmit?: boolean };
+function hostOf(raw: string): string {
+  try { return new URL(raw).hostname || raw; } catch { return raw; }
+}
+function webSource(url: string, title?: string): WebSourceItem | undefined {
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return undefined;
+  const host = hostOf(trimmed);
+  return { title: title?.trim() || host, url: trimmed, host };
+}
 function messageText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
@@ -206,8 +215,8 @@ ${REVIEW_RULES}
     }
     if(web){
       tools.push(
-        {name:'web_search',label:'联网搜索',description:'仅在需要核验最新文档、库版本、时效性事实或补充权威定义时调用联网搜索；回答时应自然标注参考来源，避免无必要滥搜拖慢教学节奏。',parameters:Type.Object({query:Type.String({minLength:1,maxLength:500}),count:Type.Optional(Type.Integer({minimum:1,maximum:10}))},{additionalProperties:false}),execute:async(_id,input)=>{const p=input as {query:string;count?:number};return {content:[{type:'text',text:JSON.stringify(await web.search(p.query,p.count))}],details:{}}; }},
-        {name:'web_fetch',label:'抓取网页正文',description:'当 web_search 返回的摘要不够详细时，抓取指定公开网页的清洗后正文进行精读。',parameters:Type.Object({url:Type.String({minLength:1,maxLength:2000})},{additionalProperties:false}),execute:async(_id,input)=>({content:[{type:'text',text:JSON.stringify(await web.fetch((input as {url:string}).url))}],details:{}})},
+        {name:'web_search',label:'联网搜索',description:'仅在需要核验最新文档、库版本、时效性事实或补充权威定义时调用联网搜索；回答时应自然标注参考来源，避免无必要滥搜拖慢教学节奏。',parameters:Type.Object({query:Type.String({minLength:1,maxLength:500}),count:Type.Optional(Type.Integer({minimum:1,maximum:10}))},{additionalProperties:false}),execute:async(_id,input)=>{const p=input as {query:string;count?:number};const res=await web.search(p.query,p.count) as {results?:Array<{url?:string;title?:string}>};const searched=(Array.isArray(res?.results)?res.results:[]).map((r)=>typeof r?.url==='string'?webSource(r.url,r.title):undefined).filter((item):item is WebSourceItem=>Boolean(item));return {content:[{type:'text',text:JSON.stringify(res)}],details:{searched}}; }},
+        {name:'web_fetch',label:'抓取网页正文',description:'当 web_search 返回的摘要不够详细时，抓取指定公开网页的清洗后正文进行精读。',parameters:Type.Object({url:Type.String({minLength:1,maxLength:2000})},{additionalProperties:false}),execute:async(_id,input)=>{const res=await web.fetch((input as {url:string}).url) as {url?:string;title?:string};const item=typeof res?.url==='string'?webSource(res.url,res.title):undefined;return {content:[{type:'text',text:JSON.stringify(res)}],details:{opened:item?[item]:[]}}; }},
       );
     }
     if(readFile)tools.push({name:'read_authorized_file',label:'读取本地资料文件',description:'读取当前课程工作区、用户附加文件或当前权限模式允许的本地文件。大文档或 Office 文档优先使用 document_info/search/read/view。',parameters:Type.Object({path:Type.String({minLength:1,maxLength:4000})},{additionalProperties:false}),execute:async(_id,input)=>({content:[{type:'text',text:JSON.stringify(await readFile((input as {path:string}).path))}],details:{}})});
@@ -311,13 +320,32 @@ ${REVIEW_RULES}
         ]);
       }
       unsubscribe = session.subscribe((event) => {
+        if (!options && event.type === 'message_update' && event.assistantMessageEvent.type === 'thinking_delta') {
+          const delta = event.assistantMessageEvent.delta;
+          if (delta) emit({ type: 'thinking', delta });
+        }
         if (!options && event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
           const delta = event.assistantMessageEvent.delta;
           if (delta) emit({ type: 'text', delta });
         }
-        if (event.type === 'tool_execution_start') emit({ type: 'tool-start', toolCallId: event.toolCallId, toolName: event.toolName });
+        if (event.type === 'tool_execution_start') {
+          const args = event.args && typeof event.args === 'object' ? event.args as Record<string, unknown> : undefined;
+          const query = typeof args?.query === 'string' ? args.query : undefined;
+          const url = typeof args?.url === 'string' ? args.url : undefined;
+          emit({ type: 'tool-start', toolCallId: event.toolCallId, toolName: event.toolName, ...(query ? { query } : {}), ...(url ? { url } : {}) });
+        }
         if (event.type === 'tool_execution_end') {
-          emit({ type: 'tool-end', toolCallId: event.toolCallId, toolName: event.toolName, isError: event.isError });
+          const details = event.result && typeof event.result === 'object' && 'details' in event.result && event.result.details && typeof event.result.details === 'object'
+            ? event.result.details as { searched?: WebSourceItem[]; opened?: WebSourceItem[] }
+            : undefined;
+          emit({
+            type: 'tool-end',
+            toolCallId: event.toolCallId,
+            toolName: event.toolName,
+            isError: event.isError,
+            ...(details?.searched?.length ? { searched: details.searched } : {}),
+            ...(details?.opened?.length ? { opened: details.opened } : {}),
+          });
           if (!event.isError && event.toolName === (options?.mode === 'finish' ? 'submit_report' : 'review_report')) requiredToolSucceeded = true;
         }
         if (event.type === 'agent_settled') settled = true;

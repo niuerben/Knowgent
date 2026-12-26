@@ -3,6 +3,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TeachingBackend } from '../src/application/backend.ts';
+import { TeachingApplication } from '../src/application/application.ts';
+import { MemoryCourseReader } from '../src/adapters/memory-course-reader.ts';
+import type { AppEvent, SessionRuntime } from '../src/application/contracts.ts';
 import { runWebSearch, runWebFetch, validatePublicUrl } from '../src/adapters/web-search.ts';
 
 const dirs: string[] = [];
@@ -78,5 +81,60 @@ describe('multi-engine web search and safe web_fetch', () => {
     expect(page.content).toContain('World');
     expect(page.content).not.toContain('alert(1)');
     expect(page.content).not.toContain('color:red');
+  });
+
+  it('persists thinking duration, reasoning text, and web search/fetch trace on assistant messages', async () => {
+    const runtime: SessionRuntime = {
+      async open() { return undefined; },
+      async close() {},
+      async send(_id, _text, emit) {
+        emit({ type: 'thinking', delta: 'Checking official docs...' });
+        emit({ type: 'tool-start', toolCallId: 'tc1', toolName: 'web_search', query: 'tavily api' });
+        emit({
+          type: 'tool-end',
+          toolCallId: 'tc1',
+          toolName: 'web_search',
+          isError: false,
+          searched: [
+            { title: 'Tavily Docs', url: 'https://www.tavily.com/docs', host: 'www.tavily.com' },
+            { title: 'SearXNG', url: 'https://docs.searxng.org/', host: 'docs.searxng.org' },
+          ],
+        });
+        emit({ type: 'tool-start', toolCallId: 'tc2', toolName: 'web_fetch', url: 'https://www.tavily.com/docs' });
+        emit({
+          type: 'tool-end',
+          toolCallId: 'tc2',
+          toolName: 'web_fetch',
+          isError: false,
+          opened: [{ title: 'Tavily Docs', url: 'https://www.tavily.com/docs', host: 'www.tavily.com' }],
+        });
+        emit({ type: 'text', delta: 'See [Tavily](https://www.tavily.com/docs).' });
+        return 'See [Tavily](https://www.tavily.com/docs).';
+      },
+    };
+    const reader = new MemoryCourseReader({
+      course: { id: 'c1', title: '测试', goal: '学习基础', depth: '基础', fixture: true },
+      route: { courseId: 'c1', version: 1, status: 'frozen', nodes: [{ id: 'n1', title: '节点1', goal: '目标', criteria: ['标准'] }] },
+      states: [{ nodeId: 'n1', progress: '未开始', mastery: '未知', revision: 0 }],
+    });
+    const app = new TeachingApplication(reader, runtime);
+    const events: AppEvent[] = [];
+    app.subscribe((e) => events.push(e));
+    const opened = await app.execute({ type: 'session.open-main', courseId: 'c1' });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok || opened.data.kind !== 'session') throw new Error('expected session');
+    const sent = await app.execute({ type: 'message.send', sessionId: opened.data.session.id, text: '查一下 Tavily' });
+    expect(sent.ok).toBe(true);
+    expect(events.some((e) => e.type === 'thinking.delta')).toBe(true);
+    expect(events.some((e) => e.type === 'tool.completed' && e.searched?.length === 2)).toBe(true);
+    const conv = app.query({ type: 'conversation.get', sessionId: opened.data.session.id });
+    expect(conv.ok).toBe(true);
+    if (!conv.ok || conv.data.kind !== 'conversation') throw new Error('expected conversation');
+    const assistant = conv.data.messages.find((m) => m.role === 'assistant');
+    expect(assistant?.trace?.thinking).toBe('Checking official docs...');
+    expect(assistant?.trace?.searched?.map((s) => s.host)).toEqual(['www.tavily.com', 'docs.searxng.org']);
+    expect(assistant?.trace?.opened?.map((s) => s.url)).toEqual(['https://www.tavily.com/docs']);
+    expect(typeof assistant?.trace?.durationMs).toBe('number');
+    await app.dispose();
   });
 });

@@ -68,11 +68,23 @@ export interface SessionView {
   status: 'open' | 'running' | 'closed';
   interrupted?: boolean;
 }
+export interface WebSourceItem {
+  title: string;
+  url: string;
+  host: string;
+}
+export interface MessageTrace {
+  durationMs?: number;
+  thinking?: string;
+  searched?: WebSourceItem[];
+  opened?: WebSourceItem[];
+}
 export interface ConversationMessage {
   id: string;
   runId: string;
   role: 'user' | 'assistant';
   text: string;
+  trace?: MessageTrace;
   inheritedFrom?: { sessionId: string; messageId: string };
   incomplete?: boolean;
 }
@@ -102,10 +114,11 @@ export type QueryOutput = {kind:'teacher-preparation';preparation:import('./teac
 export type EventPayload =
   | { type: 'session.opened' | 'session.closed' | 'session.resumed'; session: SessionView }
   | { type: 'run.started'; runId: string }
+  | { type: 'thinking.delta'; runId: string; delta: string }
   | { type: 'message.delta'; runId: string; delta: string }
-  | { type: 'message.completed'; runId: string; text: string }
-  | { type: 'tool.started'; runId: string; toolCallId: string; toolName: string }
-  | { type: 'tool.completed'; runId: string; toolCallId: string; toolName: string; isError: boolean }
+  | { type: 'message.completed'; runId: string; text: string; trace?: MessageTrace }
+  | { type: 'tool.started'; runId: string; toolCallId: string; toolName: string; query?: string; url?: string }
+  | { type: 'tool.completed'; runId: string; toolCallId: string; toolName: string; isError: boolean; searched?: WebSourceItem[]; opened?: WebSourceItem[] }
   | { type: 'run.completed'; runId: string }
   | { type: 'report.updated'; runId: string; report: TeachingReport }
   | { type: 'state.changed'; runId?: string; states: NodeStateView[] }
@@ -145,8 +158,9 @@ export interface RuntimeSessionSpec {
 }
 export type RuntimeEvent =
   | { type: 'text'; delta: string }
-  | { type: 'tool-start'; toolCallId: string; toolName: string }
-  | { type: 'tool-end'; toolCallId: string; toolName: string; isError: boolean };
+  | { type: 'thinking'; delta: string }
+  | { type: 'tool-start'; toolCallId: string; toolName: string; query?: string; url?: string }
+  | { type: 'tool-end'; toolCallId: string; toolName: string; isError: boolean; searched?: WebSourceItem[]; opened?: WebSourceItem[] };
 export interface SessionRuntime {
   retire?(sessionId: string):void;
   stop?(sessionId: string): Promise<void>;
