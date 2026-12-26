@@ -900,6 +900,19 @@ function conversation(s,side=false){
   panes.set(s.id,{root,side,conceptBar,messages,transcript,queue,input,setDisabled,submit,stop,compose,reportAction,permBtn,updateContextRing,updateTurnRail,restoreScroll,paneState});attachments();updateConversation(s.id,true);return root;
 }
 function rememberTask(task){if(!task?.id)return;const previous=tasks.get(task.id);if(!previous||task.revision>=previous.revision)tasks.set(task.id,task);}
+function messageCopyBar(text,role){
+  if(!text||!text.trim())return null;
+  let timer;
+  const copyBtn=el('button',{type:'button',class:'icon-button msg-copy-btn',title:'复制整条消息','aria-label':'复制整条消息',onclick:act(async()=>{
+    await navigator.clipboard.writeText(text);
+    copyBtn.replaceChildren(icon('check',14));
+    copyBtn.classList.add('copied');
+    notice('已复制消息');
+    clearTimeout(timer);
+    timer=setTimeout(()=>{copyBtn.replaceChildren(icon('copy',14));copyBtn.classList.remove('copied');},1500);
+  })},icon('copy',14));
+  return el('div',{class:`message-actions ${role}`},copyBtn);
+}
 function updateConversation(id,scrollToEnd=false){
   const pane=panes.get(id),s=sessions.get(id);if(!pane||!s)return;
   if(s.role==='side'){const caption=pane.root.querySelector('.chat-heading-text p');if(caption)caption.textContent=`${courses.get(s.courseId)?.title??'教学'} · 来源：${s.sourceDeleted?`${s.sourceDisplayName??'来源会话'} · 已删除`:name(sessions.get(s.sourceSessionId))}`;}
@@ -928,7 +941,7 @@ function updateConversation(id,scrollToEnd=false){
   for(const [index,msg] of stored.entries()){
     const fresh=typeof prevCount==='number'&&index>=prevCount;
     const traceEl=msg.role==='assistant'&&msg.trace?messageTrace({...msg.trace,runId:msg.runId||msg.id}):null;
-    const article=el('article',{class:`message ${msg.role}${fresh?' msg-enter':''}`},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),traceEl,markdown(msg.text));
+    const article=el('article',{class:`message ${msg.role}${fresh?' msg-enter':''}`},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),traceEl,markdown(msg.text),messageCopyBar(msg.text,msg.role));
     rendered.push(article);
     if(msg.role==='user'){
       turns.push({el:article,prompt:msg.text,reply:'',createdAt:msg.createdAt});

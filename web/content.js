@@ -8,19 +8,162 @@ function safeHttpUrl(raw){
 }
 
 function math(source,display=false){
-  const container=el(display?'div':'span',{class:display?'display-math':'inline-math'});
-  try{const parsed=new DOMParser().parseFromString(katex.renderToString(source,{displayMode:display,output:'mathml',trust:false,throwOnError:true,maxSize:10,maxExpand:100}),'text/html');const node=parsed.querySelector('math');if(node)container.append(document.importNode(node,true));else container.textContent=source;}catch{container.textContent=source;}
+  const raw=(source??'').trim();
+  const container=el(display?'div':'span',{class:display?'display-math':'inline-math',title:'双击复制 LaTeX 源码',ondblclick:()=>{if(!raw)return;void navigator.clipboard.writeText(raw).then(()=>notice('已复制 LaTeX 源码')).catch(()=>{});}});
+  try{
+    const html=katex.renderToString(raw,{displayMode:display,output:'html',trust:false,throwOnError:false,strict:'ignore',maxSize:20,maxExpand:300});
+    const parsed=new DOMParser().parseFromString(html,'text/html');
+    const node=parsed.body.firstElementChild;
+    if(node)container.append(document.importNode(node,true));
+    else container.textContent=raw;
+  }catch{container.textContent=raw;}
   return container;
 }
-function splitMath(text){
-  const nodes=[];let last=0;
-  for(const m of text.matchAll(/\$\$([^$]+)\$\$|\\\[([\s\S]+?)\\\]|\\\((.+?)\\\)|(?<!\\)\$([^$\n]+)\$/g)){
-    nodes.push(text.slice(last,m.index),math(m[1]??m[2]??m[3]??m[4],!!(m[1]||m[2])));last=m.index+m[0].length;
-  }nodes.push(text.slice(last));return nodes;
+function extractMath(input){
+  const formulas=[];
+  const put=(source,display)=>{const idx=formulas.push({source,display})-1;return `@@KGMATH${idx}@@`;};
+  let out='',i=0,len=input.length;
+  while(i<len){
+    const ch=input[i];
+    if((ch==='`'||ch==='~')&&input.slice(i,i+3)===ch.repeat(3)&&(i===0||input[i-1]==='\n')){
+      const fence=ch.repeat(3);
+      const end=input.indexOf(`\n${fence}`,i+3);
+      if(end!==-1){const closeEnd=input.indexOf('\n',end+4);const next=closeEnd===-1?len:closeEnd+1;out+=input.slice(i,next);i=next;continue;}
+    }
+    if(ch==='`'){
+      let ticks=1;while(input[i+ticks]==='`')ticks++;
+      const close=input.indexOf('`'.repeat(ticks),i+ticks);
+      if(close!==-1){out+=input.slice(i,close+ticks);i=close+ticks;continue;}
+    }
+    if(ch==='\\'&&input[i+1]==='['){
+      const close=input.indexOf('\\]',i+2);
+      if(close!==-1){out+=put(input.slice(i+2,close),true);i=close+2;continue;}
+    }
+    if(ch==='\\'&&input[i+1]==='('){
+      const close=input.indexOf('\\)',i+2);
+      if(close!==-1&&!input.slice(i+2,close).includes('\n\n')){out+=put(input.slice(i+2,close),false);i=close+2;continue;}
+    }
+    if(ch==='\\'&&input.startsWith('\\begin{',i)){
+      const m=input.slice(i).match(/^\\begin\{(equation\*?|align\*?|aligned|gather\*?|gathered|pmatrix|bmatrix|vmatrix|matrix|cases|split)\}/);
+      if(m){
+        const endTag=`\\end{${m[1]}}`;
+        const close=input.indexOf(endTag,i+m[0].length);
+        if(close!==-1){out+=put(input.slice(i,close+endTag.length),true);i=close+endTag.length;continue;}
+      }
+    }
+    if(ch==='$'&&input[i+1]==='$'&&(i===0||input[i-1]!=='\\')){
+      let close=i+2;
+      while((close=input.indexOf('$$',close))!==-1&&input[close-1]==='\\')close+=2;
+      if(close!==-1){out+=put(input.slice(i+2,close),true);i=close+2;continue;}
+    }
+    if(ch==='$'&&(i===0||input[i-1]!=='\\')&&input[i+1]!=='$'&&input[i+1]&&!/\s/.test(input[i+1])){
+      let close=i+1;
+      while(close<len&&input[close]!=='\n'){
+        if(input[close]==='$'&&input[close-1]!=='\\'&&input[close+1]!=='$'&&!/\s/.test(input[close-1]))break;
+        close++;
+      }
+      if(close<len&&input[close]==='$'){
+        const body=input.slice(i+1,close);
+        if(body&&!/^\d+(?:[.,]\d+)?$/.test(body)){out+=put(body,false);i=close+1;continue;}
+      }
+    }
+    out+=ch;i++;
+  }
+  return {text:out,formulas};
 }
-function codeBlock(text,lang){return el('div',{class:'code-wrap'},el('div',{class:'code-toolbar'},el('span',{},lang||'代码'),ib('copy','复制代码',act(async()=>{await navigator.clipboard.writeText(text);notice('已复制代码');}))),el('pre',{},el('code',{},text)));}
-function token(t){
-  const children=()=>t.tokens?.map(token)??splitMath(t.text??'');
+function restoreMath(text,formulas){
+  if(!formulas?.length||!text||!text.includes('@@KGMATH'))return text;
+  const nodes=[];let last=0;
+  for(const m of text.matchAll(/@@KGMATH(\d+)@@/g)){
+    if(m.index>last)nodes.push(text.slice(last,m.index));
+    const item=formulas[Number(m[1])];
+    nodes.push(item?math(item.source,item.display):m[0]);
+    last=m.index+m[0].length;
+  }
+  if(last<text.length)nodes.push(text.slice(last));
+  return nodes;
+}
+const HL_KEYWORDS=new Set('abstract|as|async|await|bool|break|case|catch|char|class|const|continue|def|default|del|delete|do|double|elif|else|enum|except|export|extends|false|False|finally|float|fn|for|from|function|global|go|if|impl|import|in|inline|int|interface|is|lambda|let|long|match|module|mut|namespace|new|nil|None|nonlocal|not|null|operator|or|and|pass|private|protected|pub|public|raise|readonly|return|self|short|signed|sizeof|static|struct|super|switch|template|this|throw|true|True|try|type|typedef|typename|typeof|undefined|union|unsigned|use|using|var|virtual|void|while|with|yield|SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|ON|GROUP|BY|ORDER|HAVING|LIMIT|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|ALTER|DROP|AS|AND|OR|NOT|NULL|DISTINCT'.split('|'));
+function highlightCode(source,lang=''){
+  const l=(lang||'').toLowerCase().trim();
+  const isHashComment=/^(py|python|sh|bash|zsh|shell|yaml|yml|toml|r|ruby|rb|perl|dockerfile|makefile|ini|conf)$/.test(l);
+  const isSql=/^sql$/.test(l);
+  const isJson=/^json$/.test(l);
+  const pattern=isJson
+    ? /("(?:\\.|[^"\\])*")\s*:|("(?:\\.|[^"\\])*")|\b(true|false|null)\b|\b(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b/g
+    : /((?:\/\*[\s\S]*?\*\/)|(?:\/\/[^\n]*)|(?:#[^\n]*)|(?:--[^\n]*))|(`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(@[A-Za-z_]\w*)|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|\b([A-Za-z_]\w*)\b/g;
+  const frag=document.createDocumentFragment();
+  let last=0;
+  for(const m of source.matchAll(pattern)){
+    const idx=m.index;
+    if(idx>last)frag.append(source.slice(last,idx));
+    if(isJson){
+      if(m[1]){frag.append(el('span',{class:'hl-key'},m[1]),':');}
+      else if(m[2])frag.append(el('span',{class:'hl-str'},m[2]));
+      else if(m[3])frag.append(el('span',{class:'hl-kw'},m[3]));
+      else if(m[4])frag.append(el('span',{class:'hl-num'},m[4]));
+      last=idx+m[0].length;
+      continue;
+    }
+    const [full,comment,str,dec,num,ident]=m;
+    if(comment){
+      const isComment=comment.startsWith('//')||comment.startsWith('/*')||(isHashComment&&comment.startsWith('#'))||(isSql&&comment.startsWith('--'))||(!l&&comment.startsWith('#'));
+      frag.append(isComment?el('span',{class:'hl-com'},comment):comment);
+    }else if(str){
+      frag.append(el('span',{class:'hl-str'},str));
+    }else if(dec){
+      frag.append(el('span',{class:'hl-dec'},dec));
+    }else if(num){
+      frag.append(el('span',{class:'hl-num'},num));
+    }else if(ident){
+      if(HL_KEYWORDS.has(ident))frag.append(el('span',{class:'hl-kw'},ident));
+      else if(/^[A-Z][A-Za-z0-9_]*$/.test(ident))frag.append(el('span',{class:'hl-type'},ident));
+      else if(source[idx+full.length]==='(')frag.append(el('span',{class:'hl-fn'},ident));
+      else frag.append(ident);
+    }
+    last=idx+full.length;
+  }
+  if(last<source.length)frag.append(source.slice(last));
+  return frag;
+}
+let mermaidCounter=0;
+function mermaidBlock(source){
+  const wrap=el('div',{class:'mermaid-wrap'});
+  const stage=el('div',{class:'mermaid-stage'},el('span',{class:'muted small'},'正在渲染图表…'));
+  const codePre=el('pre',{class:'mermaid-source',hidden:true},el('code',{},source));
+  let showingSource=false;
+  const toggleBtn=el('button',{type:'button',class:'mermaid-toggle',onclick:()=>{
+    showingSource=!showingSource;
+    stage.hidden=showingSource;
+    codePre.hidden=!showingSource;
+    toggleBtn.textContent=showingSource?'查看图表':'源码';
+  }},'源码');
+  const copyBtn=ib('copy','复制 Mermaid 源码',act(async()=>{await navigator.clipboard.writeText(source);notice('已复制 Mermaid 源码');}));
+  wrap.append(el('div',{class:'code-toolbar'},el('span',{},'Mermaid 图表'),el('div',{class:'mermaid-actions'},toggleBtn,copyBtn)),stage,codePre);
+  void loadScript('/vendor/mermaid.min.js').then(async()=>{
+    const m=window.mermaid;if(!m)throw new Error('mermaid missing');
+    const dark=document.documentElement.dataset.theme==='dark';
+    m.initialize({startOnLoad:false,securityLevel:'strict',theme:dark?'dark':'neutral',fontFamily:'inherit'});
+    const id=`kg-mermaid-${++mermaidCounter}`;
+    const {svg}=await m.render(id,source.trim());
+    if(!stage.isConnected&&!wrap.isConnected)return;
+    const parsed=new DOMParser().parseFromString(svg,'image/svg+xml');
+    const svgEl=parsed.querySelector('svg');
+    if(svgEl){svgEl.removeAttribute('height');stage.replaceChildren(document.importNode(svgEl,true));}
+    else throw new Error('empty svg');
+  }).catch(()=>{
+    stage.hidden=true;codePre.hidden=false;toggleBtn.hidden=true;
+  });
+  return wrap;
+}
+function codeBlock(text,lang){
+  if((lang||'').trim().toLowerCase()==='mermaid')return mermaidBlock(text);
+  const codeEl=el('code',{});
+  codeEl.append(highlightCode(text,lang));
+  return el('div',{class:'code-wrap'},el('div',{class:'code-toolbar'},el('span',{},lang||'代码'),ib('copy','复制代码',act(async()=>{await navigator.clipboard.writeText(text);notice('已复制代码');}))),el('pre',{},codeEl));
+}
+function token(t,formulas){
+  const children=()=>t.tokens?.map(child=>token(child,formulas))??restoreMath(t.text??'',formulas);
   switch(t.type){
     case 'space':return '';
     case 'text':return children();
@@ -34,8 +177,8 @@ function token(t){
     case 'codespan':return el('code',{},t.text);
     case 'code':return codeBlock(t.text,t.lang);
     case 'blockquote':return el('blockquote',{},children());
-    case 'list':return el(t.ordered?'ol':'ul',{start:t.ordered?t.start:undefined},t.items.map(item=>el('li',{},item.task?`${item.checked?'☑':'☐'} `:'',item.tokens.map(token))));
-    case 'table':return el('div',{class:'table-wrap'},el('table',{},el('thead',{},el('tr',{},t.header.map(c=>el('th',{},c.tokens.map(token))))),el('tbody',{},t.rows.map(row=>el('tr',{},row.map(c=>el('td',{},c.tokens.map(token))))))));
+    case 'list':return el(t.ordered?'ol':'ul',{start:t.ordered?t.start:undefined},t.items.map(item=>el('li',{},item.task?`${item.checked?'☑':'☐'} `:'',item.tokens.map(child=>token(child,formulas)))));
+    case 'table':return el('div',{class:'table-wrap'},el('table',{},el('thead',{},el('tr',{},t.header.map(c=>el('th',{},c.tokens.map(child=>token(child,formulas)))))),el('tbody',{},t.rows.map(row=>el('tr',{},row.map(c=>el('td',{},c.tokens.map(child=>token(child,formulas)))))))));
     case 'link':{
       const href=safeHttpUrl(t.href);
       return href
@@ -43,8 +186,8 @@ function token(t){
         : el('span',{class:'reference',title:t.href},children());
     }
     case 'image':return `[图片：${t.text??''}]`;
-    case 'html':return t.raw??t.text??'';
-    default:return t.text??t.raw??'';
+    case 'html':return restoreMath(t.raw??t.text??'',formulas);
+    default:return restoreMath(t.text??t.raw??'',formulas);
   }
 }
 const conceptStatus={unseen:'未学',solid:'稳固',fragile:'脆弱',regressed:'回退',skipped:'跳过'};
@@ -58,7 +201,12 @@ export function conceptBadges(ids,knownSet=[],definitions=[]){
   return pills.length?el('div',{class:'concept-strip','aria-label':'本节核心概念'},pills):null;
 }
 export function markdown(text){
-  const result=el('div',{class:'markdown'});try{for(const t of marked.lexer(text??''))result.append(...[token(t)].flat(Infinity));}catch{result.textContent=text??'';}return result;
+  const result=el('div',{class:'markdown'});
+  try{
+    const {text:safe,formulas}=extractMath(text??'');
+    for(const t of marked.lexer(safe))result.append(...[token(t,formulas)].flat(Infinity));
+  }catch{result.textContent=text??'';}
+  return result;
 }
 const traceDisclosure=new Map();
 function formatTraceDuration(ms){

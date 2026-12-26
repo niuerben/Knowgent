@@ -318,3 +318,38 @@ a.web-source-pill:hover{background:var(--accent-soft);border-color:color-mix(in 
 .turn-preview-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:2px;font-size:11.5px;color:var(--faint);font-variant-numeric:tabular-nums}
 .side .turn-rail{left:4px}
 @media(max-width:720px){.turn-rail{display:none}}
+
+/* LaTeX math, code syntax highlighting, Mermaid diagrams, and hover-reveal message copy */
+.display-math{display:block;margin:12px 0;padding:4px 2px;overflow-x:auto;overflow-y:hidden;text-align:center}
+.display-math .katex-display{margin:0}
+.inline-math .katex{font-size:1.04em}
+.inline-math,.display-math{cursor:copy}
+.hl-com{color:var(--faint);font-style:italic}
+.hl-str{color:#15803d}
+.hl-num{color:#b45309}
+.hl-kw{color:#7c3aed;font-weight:560}
+.hl-fn{color:#0369a1}
+.hl-type{color:#0f766e}
+.hl-key{color:#1d4ed8}
+.hl-dec{color:#a16207}
+:root[data-theme='dark'] .hl-str{color:#86efac}
+:root[data-theme='dark'] .hl-num{color:#fdba74}
+:root[data-theme='dark'] .hl-kw{color:#c4b5fd}
+:root[data-theme='dark'] .hl-fn{color:#7dd3fc}
+:root[data-theme='dark'] .hl-type{color:#5eead4}
+:root[data-theme='dark'] .hl-key{color:#93c5fd}
+:root[data-theme='dark'] .hl-dec{color:#fde047}
+.mermaid-wrap{border:1px solid var(--border);border-radius:10px;background:var(--soft);overflow:hidden}
+.mermaid-actions{display:inline-flex;align-items:center;gap:4px}
+.mermaid-toggle{height:22px;padding:0 7px;border:1px solid var(--border);border-radius:6px;background:var(--paper);color:var(--muted);font-size:11px;cursor:pointer;transition:color .14s var(--ease-out),border-color .14s var(--ease-out)}
+.mermaid-toggle:hover{color:var(--ink);border-color:color-mix(in oklch,var(--ink) 28%,var(--border))}
+.mermaid-stage{padding:14px 12px;background:var(--paper);overflow-x:auto;display:flex;justify-content:center}
+.mermaid-stage svg{max-width:100%;height:auto}
+.mermaid-source{margin:0;padding:12px;overflow:auto;line-height:1.6}
+.message-actions{display:flex;align-items:center;gap:4px;margin-top:4px;opacity:0;pointer-events:none;transition:opacity .15s var(--ease-out)}
+.message-actions.user{justify-content:flex-end;margin-top:3px;margin-bottom:-4px}
+.message:hover .message-actions,.message:focus-within .message-actions,.message-actions:has(.copied){opacity:1;pointer-events:auto}
+.msg-copy-btn{width:26px;height:26px;border-radius:7px;color:var(--muted)}
+.msg-copy-btn:hover{background:var(--soft);color:var(--ink)}
+.msg-copy-btn.copied{color:var(--accent-ink)}
+@media(hover:none){.message-actions{opacity:.7;pointer-events:auto}}
