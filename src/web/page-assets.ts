@@ -12,6 +12,9 @@ const assets=new Map([
   ['/vendor/katex.js',['../../node_modules/katex/dist/katex.mjs',js]],
   ['/vendor/pdf.mjs',['../../node_modules/pdfjs-dist/build/pdf.mjs',js]],
   ['/vendor/pdf.worker.mjs',['../../node_modules/pdfjs-dist/build/pdf.worker.mjs',js]],
+  ['/vendor/jszip.min.js',['../../node_modules/jszip/dist/jszip.min.js',js]],
+  ['/vendor/docx-preview.min.js',['../../node_modules/docx-preview/dist/docx-preview.min.js',js]],
+  ['/vendor/pptx-preview.umd.js',['../../node_modules/pptx-preview/dist/pptx-preview.umd.js',js]],
 ]);
-export const pagePolicy="default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; font-src 'self'; img-src 'self' blob:; connect-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+export const pagePolicy="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; font-src 'self' data:; img-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 export function pageAsset(path:string){const asset=assets.get(path);return asset?{file:new URL(asset[0],import.meta.url),mime:asset[1],cache:path.startsWith('/fonts/')?'public, max-age=31536000, immutable':'no-store'}:undefined;}

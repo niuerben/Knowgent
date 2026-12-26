@@ -41,9 +41,17 @@ interface ParsedDocx {
   headings: Array<{ index: number; text: string }>;
   html: string;
 }
+interface SheetMerge {
+  sr: number;
+  sc: number;
+  er: number;
+  ec: number;
+}
 interface ParsedSheetData {
   name: string;
   rows: string[][];
+  merges: SheetMerge[];
+  colWidths: number[];
 }
 interface ParsedSheet {
   kind: 'sheet';
@@ -188,7 +196,16 @@ async function parseSheet(buf: Buffer, ext: string): Promise<ParsedSheet> {
     const ws = wb.Sheets[name];
     const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
     const rows = aoa.map((row) => Array.isArray(row) ? row.map((cell) => String(cell ?? '')) : []);
-    return { name, rows };
+    const merges: SheetMerge[] = (ws['!merges'] ?? []).map((m) => ({
+      sr: m.s.r, sc: m.s.c, er: m.e.r, ec: m.e.c,
+    }));
+    const colWidths: number[] = (ws['!cols'] ?? []).map((c) => {
+      if (!c) return 0;
+      if (typeof c.wpx === 'number') return Math.max(48, Math.min(360, Math.round(c.wpx)));
+      if (typeof c.wch === 'number') return Math.max(48, Math.min(360, Math.round(c.wch * 8.5 + 16)));
+      return 0;
+    });
+    return { name, rows, merges, colWidths };
   });
   return { kind: 'sheet', sheets };
 }
@@ -508,10 +525,10 @@ export async function previewDocument(file: string): Promise<Record<string, unkn
   if (kind === 'text') {
     return { path: file, kind: 'text', mime: 'text/plain', base64: (await readFile(file)).toString('base64') };
   }
-  const { doc } = await loadDocument(file);
-  if (doc.kind === 'docx') {
-    return { path: file, kind: 'docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', html: doc.html };
+  if (kind === 'docx') {
+    return { path: file, kind: 'docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', base64: (await readFile(file)).toString('base64') };
   }
+  const { doc } = await loadDocument(file);
   if (doc.kind === 'sheet') {
     return {
       path: file,
@@ -520,7 +537,9 @@ export async function previewDocument(file: string): Promise<Record<string, unkn
       sheets: doc.sheets.map((s) => ({
         name: s.name,
         totalRows: s.rows.length,
-        rows: s.rows.slice(0, 500).map((r) => r.slice(0, 40)),
+        rows: s.rows.slice(0, 500).map((r) => r.slice(0, 50)),
+        merges: s.merges.filter((m) => m.sr < 500 && m.sc < 50),
+        colWidths: s.colWidths.slice(0, 50),
       })),
     };
   }
@@ -529,6 +548,7 @@ export async function previewDocument(file: string): Promise<Record<string, unkn
       path: file,
       kind: 'slides',
       mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      base64: (await readFile(file)).toString('base64'),
       slides: doc.slides,
     };
   }

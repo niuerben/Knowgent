@@ -1,7 +1,7 @@
 import { syncBrandTheme } from './brand.js';
 import { query,command,setToken,consumeEvents,selectWorkspaceFolder,uploadAttachments } from './api.js';
 import { el,icon,ib,btn,badge,field,modal,confirmAction,notice,act,contextMenu } from './dom.js';
-import { markdown,bytes,pdfPreview,conceptBadges } from './content.js';
+import { markdown,bytes,pdfPreview,docxPreview,pptxPreview,conceptBadges } from './content.js';
 import { routeView,openProposalDecision } from './canvas.js';
 import { knownSetView } from './known-set-graph.js';
 
@@ -810,46 +810,55 @@ async function loadTree(courseId,path,container,version){
     }));if(!entries.length)container.append(el('p',{class:'muted small'},'此目录为空。'));
   }catch(error){if(version===navVersion)container.replaceChildren(el('p',{class:'small error-text'},error.message));}
 }
-function sanitizeDocxHtml(raw){
-  const allowed=new Set(['P','H1','H2','H3','H4','H5','H6','UL','OL','LI','TABLE','THEAD','TBODY','TR','TH','TD','STRONG','B','EM','I','U','S','BR','BLOCKQUOTE','CODE','PRE','SUP','SUB','HR','SPAN','DIV']);
-  const doc=new DOMParser().parseFromString(raw||'','text/html');
-  const clean=node=>{
-    if(node.nodeType===Node.TEXT_NODE)return document.createTextNode(node.textContent??'');
-    if(node.nodeType!==Node.ELEMENT_NODE)return document.createTextNode('');
-    if(!allowed.has(node.tagName)){
-      const frag=document.createDocumentFragment();
-      for(const c of node.childNodes)frag.append(clean(c));
-      return frag;
-    }
-    const copy=document.createElement(node.tagName.toLowerCase());
-    if(node.tagName==='TD'||node.tagName==='TH'){
-      const cs=node.getAttribute('colspan'),rs=node.getAttribute('rowspan');
-      if(cs&&/^\d+$/.test(cs))copy.setAttribute('colspan',cs);
-      if(rs&&/^\d+$/.test(rs))copy.setAttribute('rowspan',rs);
-    }
-    for(const c of node.childNodes)copy.append(clean(c));
-    return copy;
-  };
-  const wrap=el('article',{class:'docx-preview markdown'});
-  for(const c of doc.body.childNodes)wrap.append(clean(c));
-  return wrap;
+function excelColName(index){
+  let n=index,name='';
+  while(n>=0){name=String.fromCharCode(65+(n%26))+name;n=Math.floor(n/26)-1;}
+  return name;
 }
 function renderSheetPreview(sheets){
   if(!sheets?.length)return el('p',{class:'muted'},'工作簿为空。');
-  let active=0;
-  const tabBar=el('div',{class:'sheet-tabs',role:'tablist'});
+  let active=0,zoom=1;
+  const zoomLabel=el('span',{class:'viewer-zoom-label'},'100%');
+  const tabBar=el('div',{class:'sheet-bottom-tabs',role:'tablist'});
   const body=el('div',{class:'sheet-table-wrap'});
+  const applyZoom=()=>{body.style.zoom=String(zoom);zoomLabel.textContent=`${Math.round(zoom*100)}%`;};
+  const toolbar=el('div',{class:'viewer-toolbar'},
+    el('span',{class:'muted small'},'电子表格网格视图'),
+    el('div',{class:'viewer-group'},
+      ib('minus','缩小',()=>{zoom=Math.max(0.65,+(zoom-0.1).toFixed(2));applyZoom();}),
+      zoomLabel,
+      ib('plus','放大',()=>{zoom=Math.min(1.6,+(zoom+0.1).toFixed(2));applyZoom();}),
+      ib('focus','重置 100%',()=>{zoom=1;applyZoom();})
+    )
+  );
   const draw=()=>{
-    tabBar.replaceChildren(...sheets.map((s,i)=>el('button',{type:'button',role:'tab','aria-selected':String(i===active),class:`sheet-tab${i===active?' active':''}`,onclick:()=>{active=i;draw();}},`${s.name} (${s.totalRows})`)));
+    tabBar.replaceChildren(...sheets.map((s,i)=>el('button',{type:'button',role:'tab','aria-selected':String(i===active),class:`sheet-tab${i===active?' active':''}`,onclick:()=>{active=i;draw();}},s.name)));
     const cur=sheets[active];
-    if(!cur.rows.length){body.replaceChildren(el('p',{class:'muted'},'此工作表为空。'));return;}
-    const colCount=cur.rows.reduce((m,r)=>Math.max(m,r.length),0);
-    const thead=el('thead',{},el('tr',{},el('th',{class:'sheet-rownum'},'#'),...Array.from({length:colCount},(_,c)=>el('th',{},cur.rows[0][c]||`列 ${c+1}`))));
-    const tbody=el('tbody',{},...cur.rows.slice(1).map((r,idx)=>el('tr',{},el('td',{class:'sheet-rownum'},String(idx+2)),...Array.from({length:colCount},(_,c)=>el('td',{},r[c]??'')))));
-    body.replaceChildren(el('table',{class:'sheet-table'},thead,tbody),cur.totalRows>cur.rows.length?el('p',{class:'muted small sheet-trunc'},`已展示前 ${cur.rows.length} 行（共 ${cur.totalRows} 行）。Agent 可按需读取任意行范围。`):null);
+    if(!cur.rows.length){body.replaceChildren(el('p',{class:'muted',style:'padding:16px'},'此工作表为空。'));return;}
+    const colCount=Math.max(1,cur.rows.reduce((m,r)=>Math.max(m,r.length),0));
+    const mergeStart=new Map(),mergeSkip=new Set();
+    for(const m of cur.merges??[]){
+      mergeStart.set(`${m.sr}:${m.sc}`,{rowspan:m.er-m.sr+1,colspan:m.ec-m.sc+1});
+      for(let r=m.sr;r<=m.er;r++)for(let c=m.sc;c<=m.ec;c++)if(r!==m.sr||c!==m.sc)mergeSkip.add(`${r}:${c}`);
+    }
+    const colgroup=el('colgroup',{},el('col',{style:'width:46px'}),...Array.from({length:colCount},(_,c)=>el('col',{style:cur.colWidths?.[c]?`width:${cur.colWidths[c]}px`:''})));
+    const thead=el('thead',{},el('tr',{},el('th',{class:'sheet-corner'},''),...Array.from({length:colCount},(_,c)=>el('th',{class:'sheet-colhead'},excelColName(c)))));
+    const tbody=el('tbody',{},...cur.rows.map((r,rIdx)=>{
+      const cells=[el('td',{class:'sheet-rownum'},String(rIdx+1))];
+      for(let cIdx=0;cIdx<colCount;cIdx++){
+        const key=`${rIdx}:${cIdx}`;
+        if(mergeSkip.has(key))continue;
+        const span=mergeStart.get(key);
+        const val=r[cIdx]??'';
+        const isNum=val!==''&&/^-?\d+(\.\d+)?%?$/.test(val.trim());
+        cells.push(el('td',{class:`sheet-cell${rIdx===0?' is-header':''}${isNum?' is-num':''}`,...(span?{rowspan:span.rowspan,colspan:span.colspan}:{}),title:val},val));
+      }
+      return el('tr',{},...cells);
+    }));
+    body.replaceChildren(el('table',{class:'sheet-table'},colgroup,thead,tbody),cur.totalRows>cur.rows.length?el('p',{class:'muted small sheet-trunc'},`已展示前 ${cur.rows.length} 行（共 ${cur.totalRows} 行）。Agent 可按需读取任意行范围。`):null);
   };
   draw();
-  return el('div',{class:'sheet-preview'},tabBar,body);
+  return el('div',{class:'office-viewer sheet-preview'},toolbar,body,tabBar);
 }
 function renderSlidesPreview(slides){
   if(!slides?.length)return el('p',{class:'muted'},'演示文稿为空。');
@@ -873,12 +882,12 @@ function renderPreview(container,tab){
     try{
       const result=await query({type:'file.preview',courseId:tab.courseId,path:tab.path});
       if(abort.signal.aborted)return;
-      const kindMap={pdf:'PDF',docx:'Word',sheet:'Excel / 表格',slides:'PPT 演示',image:'图片',text:/\.md$/i.test(tab.path)?'Markdown':'代码 / 文本'};
+      const kindMap={pdf:'PDF',docx:'Word',sheet:'Excel / 表格',slides:'PowerPoint',image:'图片',text:/\.md$/i.test(tab.path)?'Markdown':'代码 / 文本'};
       kindBadge.textContent=kindMap[result.kind]??'只读资料';
-      if(result.kind==='docx'){content.replaceChildren(sanitizeDocxHtml(result.html));return;}
       if(result.kind==='sheet'){content.replaceChildren(renderSheetPreview(result.sheets));return;}
-      if(result.kind==='slides'){content.replaceChildren(renderSlidesPreview(result.slides));return;}
       const data=bytes(result.base64);
+      if(result.kind==='docx'){await docxPreview(data,content,abort.signal);return;}
+      if(result.kind==='slides'){await pptxPreview(data,content,abort.signal,()=>renderSlidesPreview(result.slides));return;}
       if(result.mime.startsWith('image/')){blob=URL.createObjectURL(new Blob([data],{type:result.mime}));content.replaceChildren(el('img',{src:blob,alt:tabTitle(tab)}));}
       else if(result.mime==='application/pdf')await pdfPreview(data,content,abort.signal);
       else{const text=new TextDecoder('utf-8',{fatal:true}).decode(data);content.replaceChildren(/\.(md|markdown)$/i.test(tab.path)?markdown(text):renderCodePreview(text));}
