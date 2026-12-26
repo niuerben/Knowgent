@@ -37,13 +37,28 @@ export async function startBackendServer(backend:TeachingBackend,options:{port?:
       const sequence=(state as {data?:{sequence:number}}).data?.sequence??0;snapshotSent=true;for(const event of buffer)if(event.sequence>sequence)write(event);
       return;
     }
-    if(req.method!=='POST'||!['/api/command','/api/query','/api/workspace/select-folder'].includes(url.pathname)||!req.headers['content-type']?.startsWith('application/json')){res.writeHead(404);res.end();return;}
+    if(req.method!=='POST'||!['/api/command','/api/query','/api/workspace/select-folder','/api/attachments'].includes(url.pathname)||!req.headers['content-type']?.startsWith('application/json')){res.writeHead(404);res.end();return;}
     try{
+      const maxBody=url.pathname==='/api/attachments'?28*1024*1024:1024*1024;
       const chunks:Buffer[]=[];let size=0;
-      for await(const chunk of req){size+=chunk.length;if(size>1024*1024){res.writeHead(413);res.end();return;}chunks.push(chunk);}
+      for await(const chunk of req){size+=chunk.length;if(size>maxBody){res.writeHead(413);res.end();return;}chunks.push(chunk);}
       const input:unknown=JSON.parse(Buffer.concat(chunks).toString('utf8'));
       let result:unknown;
-      if(url.pathname==='/api/workspace/select-folder'){
+      if(url.pathname==='/api/attachments'){
+        try{
+          if(!input||typeof input!=='object'||Array.isArray(input))throw new ApplicationError('INVALID_INPUT','附件上传格式不正确。');
+          const {sessionId,files}=input as {sessionId?:unknown;files?:unknown};
+          if(typeof sessionId!=='string'||!sessionId.trim()||!Array.isArray(files)||!files.length||files.length>10)throw new ApplicationError('INVALID_INPUT','请提供有效的会话 ID 与 1 至 10 个附件。');
+          const saved=[];
+          for(const item of files){
+            if(!item||typeof item!=='object'||Array.isArray(item))throw new ApplicationError('INVALID_INPUT','附件项格式不正确。');
+            const {name,mime,base64}=item as {name?:unknown;mime?:unknown;base64?:unknown};
+            if(typeof name!=='string'||typeof base64!=='string')throw new ApplicationError('INVALID_INPUT','附件缺少名称或内容。');
+            saved.push(await backend.files.saveAttachment(sessionId,{name,mime:typeof mime==='string'?mime:undefined,data:Buffer.from(base64,'base64')}));
+          }
+          result={ok:true,data:{files:saved}};
+        }catch(error){result={ok:false,error:{code:error instanceof ApplicationError?error.code:'RUNTIME_ERROR',message:error instanceof ApplicationError?error.message:'附件上传失败。'}};}
+      }else if(url.pathname==='/api/workspace/select-folder'){
         try{
           if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>k!=='initialPath'))throw new ApplicationError('INVALID_INPUT','文件夹选择参数不正确。');
           const initialPath=(input as {initialPath?:unknown}).initialPath??'';

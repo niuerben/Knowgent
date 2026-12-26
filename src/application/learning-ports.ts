@@ -39,11 +39,12 @@ export interface RuntimeBindings {
   plan?(input: unknown): Promise<unknown>;
   propose?(input: unknown): Promise<unknown>;
   readFile?(path: string): Promise<{text:string;path:string}>;
+  listFiles?(subpath?: string): Promise<unknown>;
   submitReport(payload: unknown): Promise<TeachingReport>;
   reviewReport(reportId: string, decision: 'approve' | 'reject', reason: string): Promise<TeachingReport>;
   readMainContext?(): { goal: string; depth: string; nodes: Array<{ title: string; progress: NodeStateView['progress']; mastery: NodeStateView['mastery'] }> };
 }
-export interface RuntimeOpenOptions { reference?: RuntimeReference; bindings?: RuntimeBindings; allowEmpty?: boolean; cloneFrom?: string; readFile?: RuntimeBindings['readFile'] }
+export interface RuntimeOpenOptions { reference?: RuntimeReference; bindings?: RuntimeBindings; allowEmpty?: boolean; cloneFrom?: string; readFile?: RuntimeBindings['readFile']; listFiles?: RuntimeBindings['listFiles'] }
 export type RuntimeSendOptions = { mode: 'finish' } | { mode: 'review'; context: ReportReviewContext };
 export interface OriginalMessage { role: 'user' | 'assistant' | 'other'; text: string }
 export interface LearningCoordinator {

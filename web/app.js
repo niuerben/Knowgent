@@ -1,5 +1,5 @@
 import { syncBrandTheme } from './brand.js';
-import { query,command,setToken,consumeEvents,selectWorkspaceFolder } from './api.js';
+import { query,command,setToken,consumeEvents,selectWorkspaceFolder,uploadAttachments } from './api.js';
 import { el,icon,ib,btn,badge,field,modal,confirmAction,notice,act,contextMenu } from './dom.js';
 import { markdown,bytes,pdfPreview,conceptBadges } from './content.js';
 import { routeView,openProposalDecision } from './canvas.js';
@@ -379,32 +379,186 @@ function renderPane(container,tab,slot,force=false){
 }
 function renderMain(force=false){renderPane(body,activeTab(),'main',force);}
 function renderSide(force=false){renderSideTabs();renderPane(right,sideTab(),'side',force);}
+const PERMISSION_MODES=[
+  {id:'strict',label:'仅工作区',icon:'lock',desc:'仅允许读取已明确附加或授权的文件，最严格隔离。'},
+  {id:'auto',label:'自动',icon:'shield',desc:'课程工作区与附件直接可读；外部路径需确认。'},
+  {id:'turbo',label:'完全开放',icon:'shieldAlert',desc:'无打扰读取本机教学资料（始终屏蔽密钥与内部库）。'},
+];
+const currentPermissionMode=()=>settings?.permissionMode??'auto';
+function syncPermissionButtons(){
+  const mode=PERMISSION_MODES.find(m=>m.id===currentPermissionMode())??PERMISSION_MODES[1];
+  for(const pane of panes.values()){
+    if(!pane.permBtn)continue;
+    pane.permBtn.replaceChildren(icon(mode.icon,14),el('span',{},mode.label),icon('down',12));
+    pane.permBtn.title=`文件读取权限：${mode.label}（${mode.desc}）`;
+  }
+}
+let dismissPermMenu;
+function openPermissionMenu(anchor){
+  dismissPermMenu?.();
+  const active=currentPermissionMode();
+  const menu=el('div',{class:'perm-menu',role:'menu','aria-label':'文件读取权限模式'});
+  for(const item of PERMISSION_MODES){
+    const row=el('button',{type:'button',role:'menuitemradio','aria-checked':String(item.id===active),class:'perm-item',onclick:act(async()=>{
+      close();
+      if(item.id===currentPermissionMode())return;
+      if(connected&&settings){
+        settings=await command({type:'settings.update',expectedRevision:settings.revision,patch:{permissionMode:item.id}});
+        syncPermissionButtons();
+        notice(`文件权限已切换为「${item.label}」`);
+      }
+    })},
+      el('span',{class:'perm-item-icon'},icon(item.icon,16)),
+      el('div',{class:'perm-item-copy'},el('strong',{},item.label),el('span',{},item.desc)),
+      item.id===active?el('span',{class:'perm-item-check'},icon('check',15)):null
+    );
+    menu.append(row);
+  }
+  document.body.append(menu);
+  const rect=anchor.getBoundingClientRect();
+  const left=Math.max(8,Math.min(rect.right-menu.offsetWidth,innerWidth-menu.offsetWidth-8));
+  const top=Math.max(8,rect.top-menu.offsetHeight-8);
+  menu.style.left=`${left}px`;menu.style.top=`${top}px`;
+  function close(){menu.remove();document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',onKey,true);dismissPermMenu=undefined;}
+  function outside(e){if(!menu.contains(e.target)&&!anchor.contains(e.target))close();}
+  function onKey(e){if(e.key==='Escape')close();}
+  document.addEventListener('pointerdown',outside,true);document.addEventListener('keydown',onKey,true);dismissPermMenu=close;
+}
+function fileToBase64(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>{const res=String(reader.result??'');resolve(res.slice(res.indexOf(',')+1));};
+    reader.onerror=()=>reject(new Error(`无法读取文件：${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+function fileExtTag(name){
+  const m=String(name||'').match(/\.([a-zA-Z0-9]{1,5})$/);
+  return m?m[1].toUpperCase():'FILE';
+}
 function conversation(s,side=false){
   const current=panes.get(s.id);if(current&&current.side===side)return current.root;
   const c=courses.get(s.courseId),messages=el('div',{class:'messages',role:'log','aria-label':'消息记录'}),transcript=el('div',{class:'transcript'},messages),compose=el('div',{class:'compose'}),queue=el('div',{class:'queue'}),attachmentRow=el('div',{class:'attachments'});
   const info=el('div',{class:'chat-heading'},el('div',{class:'chat-avatar'},icon(side?'branch':s.role==='main'?'chat':'file',20)),el('div',{class:'chat-heading-text'},el('h2',{},side?'侧边聊天':name(s)),el('p',{},side?`${c?.title??'教学'} · 来源：${(s.sourceDeleted?`${s.sourceDisplayName??'来源会话'} · 已删除`:name(sessions.get(s.sourceSessionId)))}`:`${c?.title??'教学'} · ${s.role==='teacher'?`路线 v${s.routeVersion}`:roleText[s.role]}`)));
   const reportAction=s.role==='teacher'?btn('结束并提交报告',act(()=>finish(s))):null;
   const tools=el('div',{class:'tool-row'},!side&&ib('branch','从当前会话新建侧聊',act(async()=>openSide((await command({type:'session.open-side',sourceSessionId:s.id})).session))),reportAction,!side&&ib('graph','查看正式路线',()=>openRoute(s.courseId,'formal')));
-  const draft=ui.drafts[s.id]??={text:'',files:[]};const input=el('textarea',{rows:2,maxlength:20000,placeholder:side?'在此讨论，不会写入正式教学状态…':'输入学习目标、问题或练习答案…','aria-label':side?'侧聊消息':'教学消息',value:draft.text});
-  input.oninput=()=>{draft.text=input.value;save();};
+  const draft=ui.drafts[s.id]??={text:'',files:[]};
+  const draftPaths=()=>draft.files.map(f=>typeof f==='string'?f:f.path);
+  const input=el('textarea',{rows:2,maxlength:20000,placeholder:side?'在此讨论，支持拖入文件或粘贴图片…':'输入学习目标、问题或练习答案（支持拖入文件、粘贴图片、输入 @ 引用资料）…','aria-label':side?'侧聊消息':'教学消息',value:draft.text});
+  let mentionMenu=null,mentionItems=[],mentionIndex=0,mentionStart=-1;
+  const closeMention=()=>{mentionMenu?.remove();mentionMenu=null;mentionItems=[];mentionIndex=0;mentionStart=-1;};
+  async function updateMention(){
+    const pos=input.selectionStart??0,before=input.value.slice(0,pos);
+    const match=before.match(/(?:^|\s)@([^\s@]{0,40})$/);
+    if(!match||!courses.get(s.courseId)?.workspace){closeMention();return;}
+    mentionStart=pos-match[1].length-1;
+    const filter=match[1].toLowerCase();
+    try{
+      const entries=await query({type:'file.tree',courseId:s.courseId,path:'.'});
+      const files=entries.filter(e=>!e.directory&&(!filter||e.name.toLowerCase().includes(filter))).slice(0,12);
+      if(!files.length){closeMention();return;}
+      mentionItems=files;mentionIndex=0;
+      if(!mentionMenu){mentionMenu=el('div',{class:'mention-menu',role:'listbox','aria-label':'工作区文件'});compose.style.position='relative';compose.append(mentionMenu);}
+      renderMention();
+    }catch{closeMention();}
+  }
+  function renderMention(){
+    if(!mentionMenu)return;
+    mentionMenu.replaceChildren(...mentionItems.map((item,idx)=>el('button',{type:'button',role:'option',class:`mention-item${idx===mentionIndex?' active':''}`,onmousedown:e=>{e.preventDefault();pickMention(item.name);}},el('span',{class:'file-chip-ext'},fileExtTag(item.name)),el('span',{},item.name))));
+  }
+  function pickMention(filename){
+    if(mentionStart<0)return;
+    const pos=input.selectionStart??input.value.length;
+    input.value=`${input.value.slice(0,mentionStart)}@${filename} ${input.value.slice(pos)}`;
+    draft.text=input.value;addEntry({path:filename,name:filename,isImage:/\.(png|jpe?g|webp|gif)$/i.test(filename)});
+    closeMention();input.focus();save();
+  }
+  input.oninput=()=>{draft.text=input.value;save();void updateMention();};
+  input.onblur=()=>setTimeout(closeMention,140);
   const send=act(async()=>{
-    const text=input.value.trim();if(!text&&!draft.files.length)return;
-    const payload=draft.files.length?{type:'message.attach',sessionId:s.id,text:text||'请读取并讨论这些资料。',files:[...draft.files]}:{type:'message.send',sessionId:s.id,text};
+    closeMention();
+    const text=input.value.trim(),paths=draftPaths();if(!text&&!paths.length)return;
+    const payload=paths.length?{type:'message.attach',sessionId:s.id,text:text||'请读取并讨论这些资料。',files:paths}:{type:'message.send',sessionId:s.id,text};
     const signature=JSON.stringify(payload);const requestId=draft.pending?.signature===signature?draft.pending.id:crypto.randomUUID();draft.pending={signature,id:requestId};save();
-    submit.dataset.sending='true';submit.disabled=true;try{const task=await command({...payload,requestId});rememberTask(task);if(input.value.trim()===text&&JSON.stringify(draft.files)===JSON.stringify(payload.files??[])){input.value='';draft.text='';draft.files=[];delete draft.pending;}touch(s);save();attachments();if(ui.nav==='chat')renderLeft();updateConversation(s.id);}finally{delete submit.dataset.sending;submit.disabled=input.disabled;}
+    submit.dataset.sending='true';submit.disabled=true;try{const task=await command({...payload,requestId});rememberTask(task);if(input.value.trim()===text&&JSON.stringify(draftPaths())===JSON.stringify(payload.files??[])){input.value='';draft.text='';draft.files=[];delete draft.pending;}touch(s);save();attachments();if(ui.nav==='chat')renderLeft();updateConversation(s.id);}finally{delete submit.dataset.sending;submit.disabled=input.disabled;}
   });
   const submit=ib('up','发送消息',send,{class:'icon-button send-button'});
-  input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!submit.disabled)void send();}};
-  function addPath(path){if(path.trim()&&!draft.files.includes(path.trim())){if(draft.files.length>=10){notice('每条消息最多附加 10 个文件。',true);return;}draft.files.push(path.trim());save();attachments();}}
-  function attachments(){attachmentRow.replaceChildren(...draft.files.map(path=>el('span',{class:'file-chip',title:path},icon('file',13),path.split(/[\\/]/).at(-1),ib('close',`移除附件 ${path}`,()=>{draft.files=draft.files.filter(f=>f!==path);save();attachments();}))));attachmentRow.hidden=!draft.files.length;}
-  const add=ib('clip','添加工作区文件路径',()=>{const text=el('input',{placeholder:'工作区相对路径','aria-label':'附件路径'});const dlg=modal('添加附件',el('div',{class:'form-stack'},el('p',{class:'muted'},'也可从左侧文件树拖入。只有发送后才授权当前会话读取。'),field('路径',text)),[btn('添加',()=>{addPath(text.value);dlg.close();},'primary')]);});
-  const authorize=ib('file','明确授权读取一个文件',act(()=>authorizeFile(s)));
+  input.onkeydown=e=>{
+    if(mentionMenu&&mentionItems.length){
+      if(e.key==='ArrowDown'){e.preventDefault();mentionIndex=(mentionIndex+1)%mentionItems.length;renderMention();return;}
+      if(e.key==='ArrowUp'){e.preventDefault();mentionIndex=(mentionIndex+mentionItems.length-1)%mentionItems.length;renderMention();return;}
+      if(e.key==='Enter'||e.key==='Tab'){e.preventDefault();pickMention(mentionItems[mentionIndex].name);return;}
+      if(e.key==='Escape'){e.preventDefault();closeMention();return;}
+    }
+    if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!submit.disabled)void send();}
+  };
+  function addEntry(entry){
+    const p=entry.path.trim();if(!p)return;
+    if(draftPaths().includes(p))return;
+    if(draft.files.length>=10){notice('每条消息最多附加 10 个文件。',true);return;}
+    draft.files.push(entry);save();attachments();
+  }
+  const uploadFiles=act(async fileList=>{
+    const list=[...fileList];if(!list.length)return;
+    if(draft.files.length+list.length>10){notice('每条消息最多附加 10 个文件。',true);return;}
+    const payload=[];
+    const thumbs=new Map();
+    for(const f of list){
+      if(f.size>20*1024*1024){notice(`文件过大（超过 20MB）：${f.name}`,true);continue;}
+      const b64=await fileToBase64(f);
+      const mime=f.type||'application/octet-stream';
+      const name=f.name||`pasted-${Date.now()}.${mime.split('/')[1]||'png'}`;
+      payload.push({name,mime,base64:b64});
+      if(mime.startsWith('image/'))thumbs.set(name,`data:${mime};base64,${b64}`);
+    }
+    if(!payload.length)return;
+    const {files:saved}=await uploadAttachments(s.id,payload);
+    for(const item of saved){
+      addEntry({path:item.path,name:item.name,isImage:item.isImage,thumb:thumbs.get(item.name)??null});
+    }
+  });
+  function attachments(){
+    attachmentRow.replaceChildren(...draft.files.map(raw=>{
+      const item=typeof raw==='string'?{path:raw,name:raw.split(/[\\/]/).at(-1),isImage:false}:raw;
+      const remove=()=>{draft.files=draft.files.filter(f=>(typeof f==='string'?f:f.path)!==item.path);save();attachments();};
+      if(item.isImage&&item.thumb){
+        return el('div',{class:'attach-thumb',title:item.name,onclick:e=>{if(e.target.closest('button'))return;modal(item.name,el('div',{class:'attach-lightbox'},el('img',{src:item.thumb,alt:item.name})),[btn('关闭',()=>document.querySelector('#dialog')?.close())]);}},
+          el('img',{src:item.thumb,alt:item.name}),
+          el('button',{type:'button',class:'attach-thumb-close',title:`移除 ${item.name}`,'aria-label':`移除 ${item.name}`,onclick:remove},icon('close',11))
+        );
+      }
+      return el('span',{class:'file-chip',title:item.path},el('span',{class:'file-chip-ext'},fileExtTag(item.name)),el('span',{class:'file-chip-name'},item.name),ib('close',`移除附件 ${item.name}`,remove));
+    }));
+    attachmentRow.hidden=!draft.files.length;
+  }
+  const filePicker=el('input',{type:'file',multiple:true,hidden:true,onchange:()=>{if(filePicker.files?.length){void uploadFiles(filePicker.files);filePicker.value='';}}});
+  const add=ib('clip','上传本地文件（或直接拖拽/粘贴图片）',()=>filePicker.click());
+  const mode=PERMISSION_MODES.find(m=>m.id===currentPermissionMode())??PERMISSION_MODES[1];
+  const permBtn=el('button',{type:'button',class:'perm-trigger','aria-haspopup':'menu',title:`文件读取权限：${mode.label}（${mode.desc}）`,onclick:()=>openPermissionMenu(permBtn)},icon(mode.icon,14),el('span',{},mode.label),icon('down',12));
   const stop=ib('stop','停止当前回复并暂停队列',act(async()=>{await command({type:'run.stop',sessionId:s.id});await refreshTasks();}),{class:'icon-button stop-button'});
-  compose.append(attachmentRow,input,el('div',{class:'compose-toolbar'},el('div',{class:'tool-row'},add,authorize),el('div',{class:'tool-row'},stop,submit)));
-  compose.ondragover=e=>e.preventDefault();compose.ondrop=e=>{e.preventDefault();const path=e.dataTransfer.getData('application/x-teacher-file');if(path){try{const item=JSON.parse(path);if(item.courseId!==s.courseId)throw new Error('请使用当前教学的工作区文件。');addPath(item.path);}catch(error){notice(error.message,true);}}else if(e.dataTransfer.files.length){notice('浏览器不会暴露拖入文件的本机路径；请从工作区文件树拖入，或填写路径。',true);}};
+  compose.append(filePicker,attachmentRow,input,el('div',{class:'compose-toolbar'},el('div',{class:'tool-row'},add),el('div',{class:'tool-row'},permBtn,stop,submit)));
+  input.onpaste=e=>{
+    const items=[...(e.clipboardData?.items??[])].filter(it=>it.kind==='file'&&it.type.startsWith('image/'));
+    if(!items.length)return;
+    e.preventDefault();
+    const files=items.map(it=>it.getAsFile()).filter(Boolean);
+    if(files.length)void uploadFiles(files);
+  };
+  const dropOverlay=el('div',{class:'drop-overlay','aria-hidden':'true'},icon('clip',26),el('span',{},'松开以添加到当前对话'));
   const conceptBar=el('div',{class:'chat-concepts',hidden:true});
-  const root=el('section',{class:'conversation','aria-label':side?'侧聊会话':'正式会话'},el('header',{class:'chat-head'},info,tools.childNodes.length?tools:null),conceptBar,transcript,el('div',{class:'compose-area'},queue,compose));
-  panes.set(s.id,{root,side,conceptBar,messages,transcript,queue,input,submit,stop,compose,reportAction});attachments();updateConversation(s.id,true);return root;
+  const root=el('section',{class:'conversation','aria-label':side?'侧聊会话':'正式会话'},el('header',{class:'chat-head'},info,tools.childNodes.length?tools:null),conceptBar,transcript,el('div',{class:'compose-area'},queue,compose),dropOverlay);
+  let dragDepth=0;
+  const hasFiles=e=>[...(e.dataTransfer?.types??[])].some(t=>t==='Files'||t==='application/x-teacher-file');
+  root.ondragenter=e=>{if(!hasFiles(e))return;e.preventDefault();dragDepth++;root.classList.add('drag-over');};
+  root.ondragover=e=>{if(!hasFiles(e))return;e.preventDefault();};
+  root.ondragleave=e=>{if(!hasFiles(e))return;dragDepth=Math.max(0,dragDepth-1);if(!dragDepth)root.classList.remove('drag-over');};
+  root.ondrop=e=>{
+    if(!hasFiles(e))return;e.preventDefault();dragDepth=0;root.classList.remove('drag-over');
+    const path=e.dataTransfer.getData('application/x-teacher-file');
+    if(path){try{const item=JSON.parse(path);if(item.courseId!==s.courseId)throw new Error('请使用当前教学的工作区文件。');addEntry({path:item.path,name:item.path.split(/[\\/]/).at(-1),isImage:/\.(png|jpe?g|webp|gif)$/i.test(item.path)});}catch(error){notice(error.message,true);}}
+    else if(e.dataTransfer.files?.length){void uploadFiles(e.dataTransfer.files);}
+  };
+  panes.set(s.id,{root,side,conceptBar,messages,transcript,queue,input,submit,stop,compose,reportAction,permBtn});attachments();updateConversation(s.id,true);return root;
 }
 function rememberTask(task){if(!task?.id)return;const previous=tasks.get(task.id);if(!previous||task.revision>=previous.revision)tasks.set(task.id,task);}
 function updateConversation(id,scrollToEnd=false){
@@ -700,7 +854,7 @@ async function connect(token){
   controller?.abort();setToken(token);const state=await query({type:'backend.state',after:0});const saved=read(key,null);
   if(instance!==state.instanceId){paneCleanups.main?.();paneCleanups.side?.();paneCleanups.main=paneCleanups.side=null;ui=saved?.instance===state.instanceId?{...empty(),...saved.ui}:empty();normalizeSideTabs();instance=state.instanceId;sequence=0;tasks.clear();partials.clear();histories.clear();panes.clear();renderedIds.main=null;renderedIds.side=null;}
   for(const task of state.tasks)rememberTask(task);for(const event of state.events)receive(event,true);sequence=state.sequence;
-  setConnection(true);sessionStorage.setItem('teacher-local-token',token);settings=await query({type:'settings.get'});applyTheme(settings.theme,settings.themeStyle);
+  setConnection(true);sessionStorage.setItem('teacher-local-token',token);settings=await query({type:'settings.get'});applyTheme(settings.theme,settings.themeStyle);syncPermissionButtons();
   await refreshCatalog();renderAll(true);await refreshVisible();app.setAttribute('aria-busy','false');save();
   controller=new AbortController();void stream(controller);
 }

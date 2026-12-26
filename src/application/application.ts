@@ -68,7 +68,7 @@ export class TeachingApplication implements ApplicationApi {
 
   private runtimeOptions(id: string): RuntimeOpenOptions {
     const extra=this.extraBindings?.(id) ?? {};
-    if (this.stored.get(id)?.view.role === 'side') return { reference: this.stored.get(id)?.reference, allowEmpty: false, readFile:extra.readFile };
+    if (this.stored.get(id)?.view.role === 'side') return { reference: this.stored.get(id)?.reference, allowEmpty: false, readFile:extra.readFile, listFiles:extra.listFiles };
     const bindings = this.learning?.bindings(id);
     return { reference: this.stored.get(id)?.reference, allowEmpty: (this.conversations.get(id)?.length ?? 0) === 0,
       ...(bindings ? { bindings: {
@@ -373,7 +373,7 @@ export class TeachingApplication implements ApplicationApi {
     }));
     try {
       await this.ensureRuntime(source);
-      const reference = await this.runtime.open(session.id, record.spec, { cloneFrom: sourceId, allowEmpty: false, readFile:this.extraBindings?.(session.id).readFile });
+      const reference = await this.runtime.open(session.id, record.spec, { cloneFrom: sourceId, allowEmpty: false, readFile:this.extraBindings?.(session.id).readFile, listFiles:this.extraBindings?.(session.id).listFiles });
       if(this.retired.has(sourceId)){await this.runtime.close(session.id);throw new Error('Source was deleted while cloning');}
       if (!reference) throw new Error('Side runtime requires a persistent snapshot');
       record.reference = reference;

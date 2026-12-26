@@ -5,7 +5,8 @@ import type { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
 import type { ModelSelection } from './planning-ports.ts';
 import { configuredModel, createModelRuntime, MODEL_PROTOCOLS, normalizeBaseUrl } from '../adapters/pi-model.ts';
 import { ApplicationError } from './errors.ts';
-export interface Settings {themeStyle:'vercel'|'caffeine';theme:'system'|'light'|'dark';concurrency:number;model?:ModelSelection;revision:number}
+export type PermissionMode='strict'|'auto'|'turbo';
+export interface Settings {themeStyle:'vercel'|'caffeine';theme:'system'|'light'|'dark';concurrency:number;permissionMode?:PermissionMode;model?:ModelSelection;revision:number}
 export type SettingsProvider='custom'|'deepseek'|'groq'|'glm'|'modelscope';
 function supportedProvider(provider:string):asserts provider is SettingsProvider {
   if(!['custom','deepseek','groq','glm','modelscope'].includes(provider))throw new ApplicationError('NOT_SUPPORTED','不支持的模型供应商配置。');
@@ -44,7 +45,7 @@ export class LocalSettings {
   private updating=false;
   private readonly store:SqliteLearningStore;private readonly root:string;
   constructor(store:SqliteLearningStore,root:string){this.store=store;this.root=root;}
-  get():Settings{return {themeStyle:'vercel',...(this.store.object<Settings>('settings','global') ?? {theme:'system',concurrency:2,revision:0})};}
+  get():Settings{return {themeStyle:'vercel',permissionMode:'auto',...(this.store.object<Settings>('settings','global') ?? {theme:'system',concurrency:2,revision:0})};}
   private async auth():Promise<Record<string,unknown>>{try{return JSON.parse(await readFile(join(this.root,'auth.json'),'utf8'));}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return {};throw new Error('认证文件无法读取。');}}
   async view(){
     const auth=await this.auth(),settings=this.get();
@@ -66,6 +67,7 @@ export class LocalSettings {
     if(patch.concurrency!==undefined&&(!Number.isInteger(patch.concurrency)||patch.concurrency<1||patch.concurrency>16))throw new ApplicationError('INVALID_INPUT','并发数应为1至16的整数。');
     if(patch.theme!==undefined&&!['system','light','dark'].includes(patch.theme))throw new ApplicationError('INVALID_INPUT','主题无效。');
     if(patch.themeStyle!==undefined&&!['vercel','caffeine'].includes(patch.themeStyle))throw new ApplicationError('INVALID_INPUT','主题风格无效。');
+    if(patch.permissionMode!==undefined&&!['strict','auto','turbo'].includes(patch.permissionMode))throw new ApplicationError('INVALID_INPUT','权限模式无效。');
     let normalizedModel=patch.model;
     if(patch.model){
       supportedProvider(patch.model.provider);
