@@ -460,7 +460,7 @@ function conversation(s,side=false){
   const tools=el('div',{class:'tool-row'},!side&&ib('branch','从当前会话新建侧聊',act(async()=>openSide((await command({type:'session.open-side',sourceSessionId:s.id})).session))),reportAction,!side&&ib('graph','查看正式路线',()=>openRoute(s.courseId,'formal')));
   const draft=ui.drafts[s.id]??={text:'',files:[],images:[]};
   if(!Array.isArray(draft.images))draft.images=[];
-  const defaultPlaceholder=side?'在此讨论，支持拖入文件或粘贴图片…':'输入学习目标、问题或练习答案（支持拖入文件、粘贴图片、输入 @ 引用资料）…';
+  const defaultPlaceholder='和Knowgent一起学习，@可提及，/可执行操作';
   const input=el('div',{class:'compose-editor',contenteditable:'true',role:'textbox','aria-multiline':'true','aria-label':side?'侧聊消息':'教学消息','data-placeholder':defaultPlaceholder});
   let editorDisabled=false,savedRange=null;
   const rememberRange=()=>{
