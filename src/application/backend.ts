@@ -197,7 +197,6 @@ export class TeachingBackend {
     }catch(error){
       if((error as NodeJS.ErrnoException)?.code!=='ENOENT')throw error;
       if(!createIfMissing)throw new ApplicationError('NOT_FOUND',`未查到目录：${normalized}`);
-      await this.files.assertPublic(normalized);
       let ancestor=dirname(normalized);
       while(ancestor&&ancestor!==dirname(ancestor)){
         try{await this.files.assertPublic(await realpath(ancestor));break;}catch(e){if((e as NodeJS.ErrnoException)?.code!=='ENOENT')throw e;ancestor=dirname(ancestor);}
