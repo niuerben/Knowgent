@@ -70,10 +70,31 @@ export function modal(title,body,actions=[],onClose){
   dlg.onclose=onClose??null;dlg.showModal();return dlg;
 }
 export function confirmAction(title,message,action='确认',kind='primary'){
-  return new Promise(resolve=>{let ok=false;const dlg=modal(title,el('p',{},message),[btn('取消',()=>dlg.close()),btn(action,()=>{ok=true;dlg.close();},kind)],()=>resolve(ok));});
+  return new Promise(resolve=>{
+    let ok=false;
+    const dlg=el('dialog',{class:'confirm-dialog','aria-label':title});
+    dlg.replaceChildren(
+      el('header',{class:'modal-head'},el('h2',{},title),ib('close','关闭对话框',()=>dlg.close())),
+      el('div',{class:'modal-body'},el('p',{},message)),
+      el('footer',{class:'modal-actions'},btn('取消',()=>dlg.close()),btn(action,()=>{ok=true;dlg.close();},kind))
+    );
+    dlg.onclose=()=>{dlg.remove();resolve(ok);};
+    document.body.append(dlg);
+    dlg.showModal();
+  });
 }
 let timer;
-export function notice(text,error=false){const n=document.querySelector('#notice');n.textContent=text;n.className=error?'show error':'show';clearTimeout(timer);timer=setTimeout(()=>{n.className='';},5200);}
+export function notice(text,error=false){
+  const n=document.querySelector('#notice');
+  n.textContent=text;
+  n.className=error?'show error':'show';
+  if(typeof n.showPopover==='function'){try{n.hidePopover();}catch{}try{n.showPopover();}catch{}}
+  clearTimeout(timer);
+  timer=setTimeout(()=>{
+    n.className='';
+    if(typeof n.hidePopover==='function'){try{n.hidePopover();}catch{}}
+  },5200);
+}
 export function act(fn){return async(...args)=>{try{return await fn(...args);}catch(error){notice(error.message,true);}};}
 
 let dismissContextMenu;

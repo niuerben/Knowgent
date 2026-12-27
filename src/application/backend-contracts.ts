@@ -13,7 +13,8 @@ const searchKeyProvider=Type.Union([Type.Literal('exa'),Type.Literal('tavily'),T
 const searchSettings=Type.Object({provider:searchProvider,baseUrl:Type.Optional(Type.String({maxLength:4000}))},opt);
 const apiKey=Type.String({minLength:1,maxLength:4096,pattern:'\\S'});
 export const BackendCommandSchema=Type.Union([CommandSchema,
-  Type.Object({...req,type:Type.Literal('teaching.create'),title:text,workspace:id},opt),
+  Type.Object({...req,type:Type.Literal('teaching.create'),title:text,workspace:id,createDirectory:Type.Optional(Type.Boolean())},opt),
+  Type.Object({...req,type:Type.Literal('workspace.create'),path:id},opt),
   Type.Object({...req,type:Type.Literal('editor.save'),courseId:id,target,expectedRevision:rev,canvas:CanvasSchema},opt),
   Type.Object({...req,type:Type.Literal('editor.move'),courseId:id,target,expectedRevision:rev,direction:Type.Union([Type.Literal(-1),Type.Literal(1)])},opt),
   Type.Object({...req,type:Type.Literal('route.save-formal'),courseId:id,expectedVersion:rev,canvas:CanvasSchema,choices},opt),

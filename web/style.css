@@ -353,3 +353,10 @@ a.web-source-pill:hover{background:var(--accent-soft);border-color:color-mix(in 
 .msg-copy-btn:hover{background:var(--soft);color:var(--ink)}
 .msg-copy-btn.copied{color:var(--accent-ink)}
 @media(hover:none){.message-actions{opacity:.7;pointer-events:auto}}
+
+/* Top-layer popover toast & stacked confirm dialog */
+#notice[popover]{position:fixed;inset:auto 16px 16px auto;margin:0;border:0;overflow:visible}
+#notice[popover].error{border:1px solid var(--danger)}
+#notice:popover-open{display:block}
+dialog.confirm-dialog{max-width:min(460px,calc(100vw - 32px))}
+dialog.confirm-dialog p{overflow-wrap:anywhere;line-height:1.65}

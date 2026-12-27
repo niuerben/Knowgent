@@ -186,14 +186,48 @@ async function deleteSide(s){if(!await confirmAction('永久删除侧聊？',`�
 async function createTeaching(){
   if(!connected){showConnect();return;}
   const path=el('input',{placeholder:'例如 D:\\学习资料','aria-label':'工作区绝对路径'}),title=el('input',{placeholder:'例如 Python 循环入门','aria-label':'教学名称'}),folders=el('div',{class:'folder-list'});let chosen='';
-  async function browse(target){const data=await query({type:'workspace.browse',...(target?{path:target}:{})});if(!dlg.open)return;chosen=data.path;path.value=chosen;folders.replaceChildren(...[data.parent?btn('返回上级',act(()=>browse(data.parent))):null,...data.directories.map(d=>el('button',{type:'button',class:'folder-item',onclick:act(()=>browse(d.path))},icon('files',16),d.name))].filter(Boolean));}
+  async function browse(target,allowPrompt=false){
+    try{
+      const data=await query({type:'workspace.browse',...(target?{path:target}:{})});
+      if(!dlg.open)return;
+      chosen=data.path;path.value=chosen;
+      folders.replaceChildren(...[data.parent?btn('返回上级',act(()=>browse(data.parent))):null,...data.directories.map(d=>el('button',{type:'button',class:'folder-item',onclick:act(()=>browse(d.path))},icon('files',16),d.name))].filter(Boolean));
+    }catch(error){
+      if(allowPrompt&&error.code==='NOT_FOUND'&&target){
+        const create=await confirmAction('未查到目录',`未查到该目录，是否在 ${target} 新建文件夹？`,'新建文件夹');
+        if(!create||!dlg.open)return;
+        const created=await command({type:'workspace.create',path:target});
+        notice(`已新建文件夹：${created.path}`);
+        await browse(created.path,false);
+        return;
+      }
+      throw error;
+    }
+  }
   const choose=btn('选择文件夹',act(async()=>{
     choose.disabled=true;choose.textContent='等待选择…';
     try{const selected=await selectWorkspaceFolder(path.value.trim());if(!dlg.open||!selected.path)return;await browse(selected.path);}
     finally{choose.disabled=false;choose.textContent='选择文件夹';}
   }));
-  const submit=btn('创建并进入主教学',act(async()=>{if(!title.value.trim()||!path.value.trim())throw new Error('请填写教学名称并选择文件夹。');submit.disabled=true;try{const {session}=await command({type:'teaching.create',title:title.value.trim(),workspace:path.value.trim()});dlg.close();await refreshCatalog();openSession(session);}finally{submit.disabled=false;}}),'primary');
-  const dlg=modal('新建教学',el('div',{class:'form-stack'},el('p',{class:'muted'},'绑定一个本地资料目录。创建后在主教学对话中说明你的目标。'),field('工作区',el('div',{class:'inline-field workspace-field'},path,choose,btn('浏览路径',act(()=>browse(path.value.trim()))))),folders,field('教学名称',title)),[btn('取消',()=>dlg.close()),submit]);
+  const submit=btn('创建并进入主教学',act(async()=>{
+    const cleanTitle=title.value.trim(),cleanPath=path.value.trim();
+    if(!cleanTitle||!cleanPath)throw new Error('请填写教学名称并选择文件夹。');
+    submit.disabled=true;
+    try{
+      let created;
+      try{
+        created=await command({type:'teaching.create',title:cleanTitle,workspace:cleanPath});
+      }catch(error){
+        if(error.code==='NOT_FOUND'){
+          const ok=await confirmAction('未查到目录',`未查到该目录，是否在 ${cleanPath} 新建文件夹？`,'新建并创建教学');
+          if(!ok||!dlg.open)return;
+          created=await command({type:'teaching.create',title:cleanTitle,workspace:cleanPath,createDirectory:true});
+        }else throw error;
+      }
+      dlg.close();await refreshCatalog();openSession(created.session);
+    }finally{submit.disabled=false;}
+  }),'primary');
+  const dlg=modal('新建教学',el('div',{class:'form-stack'},el('p',{class:'muted'},'绑定一个本地资料目录。创建后在主教学对话中说明你的目标。'),field('工作区',el('div',{class:'inline-field workspace-field'},path,choose,btn('浏览路径',act(()=>browse(path.value.trim(),true))))),folders,field('教学名称',title)),[btn('取消',()=>dlg.close()),submit]);
   const workspace=courses.get(ui.course)?.workspace;if(workspace)await browse(workspace).catch(error=>notice(error.message,true));else folders.append(el('p',{class:'muted small'},'点击「选择文件夹」打开系统窗口，也可输入路径后点击「浏览路径」。'));
 }
 function normalizeSideTabs(){

@@ -1,6 +1,6 @@
 import { projectKnownSet } from '../domain/concepts.ts';
 import { randomUUID, createHash } from 'node:crypto';
-import { realpath, readFile, stat, readdir } from 'node:fs/promises';
+import { mkdir, realpath, readFile, stat, readdir } from 'node:fs/promises';
 import { join, extname, dirname, isAbsolute, resolve } from 'node:path';
 import { Check } from 'typebox/value';
 import { Type } from 'typebox';
@@ -129,7 +129,8 @@ export class TeachingBackend {
     if('sessionId'in c&&c.type!=='side.delete'&&c.type!=='session.delete')this.session(c.sessionId);
     switch(c.type){
       case 'route.generate':{let main=this.store.sessions().find(s=>s.view.courseId===c.courseId&&s.view.role==='main'&&s.view.status!=='closed'&&!this.store.isSessionBlocked(s.view.id,s.view.courseId));if(!main){const result=this.unwrap(await this.core.execute({type:'session.open-main',courseId:c.courseId}));if(result.kind==='session')main=this.session(result.session.id);}if(!main)throw new ApplicationError('NOT_FOUND','请先打开main。');return this.scheduler.enqueue(main.view.id,c.courseId,c,this.settings.get().model);}
-      case 'teaching.create':{const workspace=await realpath(c.workspace);if(!(await stat(workspace)).isDirectory())throw new ApplicationError('INVALID_INPUT','请选择文件夹。');const id=`teaching-${createHash('sha256').update(c.requestId!).digest('hex').slice(0,32)}`;if(this.store.object('deleted',id))throw new ApplicationError('NOT_FOUND','原教学已删除；重新创建请使用新操作标识。');const existing=this.store.course(id);if(existing){if(existing.title!==c.title||existing.workspace!==workspace)throw new ApplicationError('CONFLICT','创建标识已用于其他教学。');const main=this.store.sessions().find(s=>s.view.courseId===id&&s.view.role==='main'&&!this.store.isSessionBlocked(s.view.id,s.view.courseId));if(main)return {kind:'session',session:main.view};}else this.store.transaction(()=>{this.store.saveCourse({id,title:c.title,workspace,goal:'',depth:'',fixture:!this.settings.get().model});this.store.savePlanning({courseId:id,revision:1,input:{goal:''},status:'needs_clarification',questions:[{field:'basis',question:'请在main中说明目标、基础和希望达到的深度。'}]});});return this.unwrap(await this.core.execute({type:'session.open-main',courseId:id}));}
+      case 'teaching.create':{const workspace=await this.resolveWorkspaceDirectory(c.workspace,c.createDirectory===true,c.createDirectory===true);const id=`teaching-${createHash('sha256').update(c.requestId!).digest('hex').slice(0,32)}`;if(this.store.object('deleted',id))throw new ApplicationError('NOT_FOUND','原教学已删除；重新创建请使用新操作标识。');const existing=this.store.course(id);if(existing){if(existing.title!==c.title||existing.workspace!==workspace)throw new ApplicationError('CONFLICT','创建标识已用于其他教学。');const main=this.store.sessions().find(s=>s.view.courseId===id&&s.view.role==='main'&&!this.store.isSessionBlocked(s.view.id,s.view.courseId));if(main)return {kind:'session',session:main.view};}else this.store.transaction(()=>{this.store.saveCourse({id,title:c.title,workspace,goal:'',depth:'',fixture:!this.settings.get().model});this.store.savePlanning({courseId:id,revision:1,input:{goal:''},status:'needs_clarification',questions:[{field:'basis',question:'请在main中说明目标、基础和希望达到的深度。'}]});});return this.unwrap(await this.core.execute({type:'session.open-main',courseId:id}));}
+      case 'workspace.create':{const created=await this.resolveWorkspaceDirectory(c.path,true,true);return {path:created};}
       case 'editor.save':return this.revisions.save(c.courseId,c.target,c.expectedRevision,c.canvas);
       case 'editor.move':return this.revisions.move(c.courseId,c.target,c.expectedRevision,c.direction);
       case 'route.save-formal':{const route=this.revisions.apply(c.courseId,c.expectedVersion,c.canvas,c.choices);this.publish('card.route-applied',{courseId:c.courseId,route});return route;}
@@ -184,6 +185,29 @@ export class TeachingBackend {
       }
     }
   }
+  private async resolveWorkspaceDirectory(rawPath:string,createIfMissing:boolean,requirePublic:boolean):Promise<string> {
+    const trimmed=rawPath.trim();
+    if(!trimmed||!isAbsolute(trimmed))throw new ApplicationError('INVALID_INPUT','请输入绝对文件夹路径。');
+    const normalized=resolve(trimmed);
+    try{
+      const actual=await realpath(normalized);
+      if(requirePublic)await this.files.assertPublic(actual);
+      if(!(await stat(actual)).isDirectory())throw new ApplicationError('INVALID_INPUT','该路径不是文件夹，请选择文件夹。');
+      return actual;
+    }catch(error){
+      if((error as NodeJS.ErrnoException)?.code!=='ENOENT')throw error;
+      if(!createIfMissing)throw new ApplicationError('NOT_FOUND',`未查到目录：${normalized}`);
+      await this.files.assertPublic(normalized);
+      let ancestor=dirname(normalized);
+      while(ancestor&&ancestor!==dirname(ancestor)){
+        try{await this.files.assertPublic(await realpath(ancestor));break;}catch(e){if((e as NodeJS.ErrnoException)?.code!=='ENOENT')throw e;ancestor=dirname(ancestor);}
+      }
+      await mkdir(normalized,{recursive:true});
+      const actual=await realpath(normalized);
+      await this.files.assertPublic(actual);
+      return actual;
+    }
+  }
   private runtimeDefaultModel():void{this.runtime.defaultSelection(this.settings.get().model);}
   private unwrap<T>(result:{ok:true;data:T}|{ok:false;error:{code:import('./contracts.ts').ErrorCode;message:string}}):T{if(!result.ok)throw new ApplicationError(result.error.code,result.error.message);return result.data;}
   async query(input:unknown):Promise<unknown>{
@@ -193,7 +217,7 @@ export class TeachingBackend {
       const c=input;if('courseId'in c)this.course(c.courseId);if('sessionId'in c&&c.sessionId)this.session(c.sessionId);
       let data:unknown;
       switch(c.type){
-        case 'workspace.browse':{const path=c.path;if(!path||!isAbsolute(path))throw new ApplicationError('INVALID_INPUT','请输入绝对文件夹路径。');const current=await realpath(path);await this.files.assertPublic(current);const entries=await readdir(current,{withFileTypes:true});data={path:current,parent:dirname(current)===current?null:dirname(current),directories:entries.filter(entry=>entry.isDirectory()&&!entry.name.startsWith('.')).map(entry=>entry.name).sort((a,b)=>a.localeCompare(b,'zh-CN')).slice(0,500).map(name=>({name,path:join(current,name)}))};break;}
+        case 'workspace.browse':{const current=await this.resolveWorkspaceDirectory(c.path,false,true);const entries=await readdir(current,{withFileTypes:true});data={path:current,parent:dirname(current)===current?null:dirname(current),directories:entries.filter(entry=>entry.isDirectory()&&!entry.name.startsWith('.')).map(entry=>entry.name).sort((a,b)=>a.localeCompare(b,'zh-CN')).slice(0,500).map(name=>({name,path:join(current,name)}))};break;}
         case 'backend.state':data={instanceId:this.instanceId,sequence:this.sequence,gap:(c.after??0)<(this.events[0]?.sequence??1)-1,events:this.events.filter(e=>e.sequence>(c.after??0)),tasks:this.scheduler.list()};break;
         case 'teacher.prepare':{const course=this.course(c.courseId),route=this.store.route(c.courseId),states=this.store.states(c.courseId);const nodeId=c.nodeId??progressOf(c.courseId,route,states).currentNodeId;if(!nodeId)throw new ApplicationError('CONFLICT','没有待进入节点。');data=prepareTeacher(course,route,states,this.store.reports(c.courseId),nodeId,this.store.planning(c.courseId)?.input.basis??'',this.store);break;}
         case 'route.get': case 'conversation.get': {
